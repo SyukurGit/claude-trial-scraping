@@ -73,6 +73,13 @@ func socialSources() ([]source, error) {
 			}
 		}
 	}
+	if key, groups := env("RADAR_BOX_KEY"), env("RADAR_FB_BOX_GROUPS"); key != "" || groups != "" {
+		feed, err := boxFacebookSource(key, groups)
+		if err != nil {
+			return nil, err
+		}
+		feeds = append(feeds, feed)
+	}
 	id, secret, user := env("RADAR_REDDIT_ID"), env("RADAR_REDDIT_SECRET"), env("RADAR_REDDIT_USER")
 	if id != "" || secret != "" || user != "" {
 		if id == "" || secret == "" || user == "" {
