@@ -430,6 +430,9 @@ func (t *telegram) mediaText(feeds []source, name string) string {
 			}
 		}
 		if name == "Threads" {
+			if slices.Contains(v.names, "Threads (web)") {
+				b.WriteString("Web: pencarian threads.com tanpa login, bergiliran “claude guest pass”, “claude referral” dan “claude invite”. Halaman pertama berisi sekitar 20–30 pos campuran teratas dan terbaru, bukan seluruh Threads. Teks, deskripsi gambar, tautan, dan pratinjau tautan diperiksa.\n\n")
+			}
 			if slices.Contains(v.names, "Threads (Fediverse)") {
 				b.WriteString("Fediverse: hanya akun Threads yang berbagi secara publik ke mastodon.social. Pantau tag Anthropic, GuestPass, AIThreads dan ClaudeMax. Empat tag Claude di jalur Mastodon juga mengenali pos Threads. Bukan seluruh Threads.\n\n")
 			}
@@ -512,7 +515,7 @@ func (t *telegram) connectionText(ctx context.Context, feeds []source) string {
 		}
 	}
 	if !slices.ContainsFunc(feeds, func(f source) bool { return f.name == "Threads" }) {
-		b.WriteString("Threads API: nonaktif · indeks dan Fediverse terpisah\n")
+		b.WriteString("Threads API: nonaktif · web, indeks dan Fediverse terpisah\n")
 	}
 	fmt.Fprintf(&b, "Kesehatan radar: %s\n", t.board.health())
 	if env("RADAR_PING_URL") != "" {

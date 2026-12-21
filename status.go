@@ -24,7 +24,7 @@ var publicSources = map[string]bool{
 	"Bluesky (live Zstd)": true, "Bluesky (domain)": true, "Bluesky (teks)": true,
 	"Mastodon": true, "V2EX": true, "Hacker News": true,
 	"X (Weir Free)": true, "Reddit (Weir Free)": true, "Threads": true, "Reddit": true,
-	"Threads (Fediverse)": true,
+	"Threads (Fediverse)": true, "Threads (web)": true,
 	"V2EX (komentar)": true, "Hacker News (komentar)": true,
 }
 
