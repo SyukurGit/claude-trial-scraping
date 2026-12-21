@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -241,9 +242,14 @@ func (e *feedEntry) post(feed feedSpec) post {
 func parseFeed(r io.Reader, feed feedSpec, emit func(post)) error {
 	d := xml.NewDecoder(r)
 	var valid bool
+	var entries, posts int
 	for {
 		tok, err := d.Token()
 		if err == io.EOF && valid {
+			// A forum feed whose every entry lacks a date or a link on its own host is broken, not quiet.
+			if feed.platform == "" && entries > 0 && posts == 0 {
+				return errors.New("entri RSS/Atom tanpa tanggal atau tautan forum")
+			}
 			return nil
 		}
 		if err != nil {
@@ -262,10 +268,12 @@ func parseFeed(r io.Reader, feed feedSpec, emit func(post)) error {
 		}
 		if start.Name.Local == "entry" || start.Name.Local == "item" {
 			var entry feedEntry
+			entries++
 			if d.DecodeElement(&entry, &start) != nil {
 				return errors.New("entri RSS/Atom rusak")
 			}
 			if p := entry.post(feed); p.url != "" && !p.at.IsZero() {
+				posts++
 				emit(p)
 			}
 		}
@@ -329,6 +337,7 @@ func feedSources() ([]source, error) {
 	}
 	var feeds []source
 	seen := make(map[string]bool)
+	names := make(map[string]bool) // Status and statistics are keyed by name.
 	for _, endpoint := range urls {
 		if seen[endpoint] {
 			continue
@@ -349,6 +358,11 @@ func feedSources() ([]source, error) {
 		}
 		if feed.platform != "" {
 			name, interval, run = route.name(), time.Minute, arrivals(run)
+		} else {
+			for n := 2; names[name]; n++ {
+				name = "RSS/Atom " + base.Hostname() + " #" + strconv.Itoa(n)
+			}
+			names[name] = true
 		}
 		feeds = append(feeds, source{name: name, interval: interval, run: run})
 	}

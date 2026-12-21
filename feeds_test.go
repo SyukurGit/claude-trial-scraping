@@ -68,6 +68,7 @@ func TestForumEntries(t *testing.T) {
 	const code = "NS6KRleuZQ"
 	for _, raw := range []string{
 		`<rss><channel><item><comments>` + original + `</comments><link>https://claude.ai/referral/` + code + `</link><pubDate>Thu, 01 Oct 2026 10:00:00 +0000</pubDate></item></channel></rss>`,
+		`<rss><channel><item><comments>` + original + `</comments><link>https://claude.ai/referral/` + code + `</link><pubDate>1 Oct 2026 10:00:00 +0000</pubDate></item></channel></rss>`,
 		`<feed xmlns="http://www.w3.org/2005/Atom"><entry><link rel="self" href="/feed"/><link rel="alternate" href="/t/123"/><published>2026-10-01T10:00:00Z</published><updated>2026-10-02T10:00:00Z</updated><content type="html"><![CDATA[<a href="https://claude.ai/referral/` + code + `">here</a>]]></content></entry></feed>`,
 	} {
 		var got []post
@@ -81,8 +82,8 @@ func TestForumEntries(t *testing.T) {
 		}
 	}
 	foreign := `<rss><channel><item><link>https://forum.example.evil.test/post</link><title>Free week of Claude Pro</title><pubDate>Thu, 01 Oct 2026 10:00:00 +0000</pubDate></item></channel></rss>`
-	if err := parseFeed(strings.NewReader(foreign), feedSpec{base: base}, func(post) { t.Fatal("foreign host became the original post") }); err != nil {
-		t.Fatal(err)
+	if err := parseFeed(strings.NewReader(foreign), feedSpec{base: base}, func(post) { t.Fatal("foreign host became the original post") }); err == nil {
+		t.Fatal("a feed without one usable entry looked healthy")
 	}
 }
 

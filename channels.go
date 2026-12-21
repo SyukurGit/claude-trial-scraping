@@ -128,7 +128,8 @@ func parseChannel(r io.Reader, name string, emit func(post)) error {
 		}
 		depth++
 		classes = " " + classes + " "
-		if bodyDepth == 0 && (strings.Contains(classes, " tgme_widget_message_text ") ||
+		// A reply quotes the parent message with the same class; it is not this post.
+		if bodyDepth == 0 && (strings.Contains(classes, " tgme_widget_message_text ") && !strings.Contains(classes, " js-message_reply_text ") ||
 			card && (strings.Contains(classes, " link_preview_title ") || strings.Contains(classes, " link_preview_description "))) {
 			bodyDepth = depth
 			body.WriteByte(' ')

@@ -51,6 +51,14 @@ func TestSignalCanonicalReferrals(t *testing.T) {
 	if got := requireSignal(t, p); !slices.Equal(got.keys, base.keys) {
 		t.Errorf("unexpected keys for punctuated bare URL: %v", got.keys)
 	}
+	for _, p.text = range []string{
+		"1.https://claude.ai/referral/aB0-cD_e12", "链接:https://claude.ai/referral/aB0-cD_e12先到先得",
+		"**https://claude.ai/referral/aB0-cD_e12**", `https://claude.ai/referral/aB0-cD\_e12`,
+	} {
+		if got := requireSignal(t, p); !slices.Equal(got.keys, base.keys) {
+			t.Errorf("lost glued or escaped link %q: %v", p.text, got.keys)
+		}
+	}
 }
 
 func TestSignalRejectsUnsafeReferrals(t *testing.T) {
@@ -141,7 +149,7 @@ func TestSignalNotAnOffer(t *testing.T) {
 		"Giving away my guest passes", "Anyone need an invite?", "I have Claude Pro access",
 		"Anyone got a spare Claude guest pass? Please share", "Ada yg punya Claude guest pass? Share dong",
 		"Looking for a free week of Claude Pro", "Can anyone DM me for Claude access?",
-		"求送Claude体验码", "Claude 招待リンクください", "~~Free week of Claude Pro~~",
+		"求送Claude体验码", "Claude 招待リンクください",
 		"DM me for Claude access", "Ada yang mau akses Claude?",
 		"If you want Claude Code to run a structured review pass over its own diff, here's a code review skill",
 		"I have a Claude Conjectures question about verification and wet lab bench trial stuff",
@@ -175,6 +183,7 @@ func TestSignalCommercialIntentWithReferral(t *testing.T) {
 		"Claude for only $9 per month", "Join my Telegram for your free guest pass",
 		"#ad Try Claude now", "Follow & RT to win a Claude pass", "Ada yg punya pass seperti ini?",
 		"Claude guest pass code: NS6KRleuZQ · beli paket murah", "Claudeの招待リンク送ってください",
+		"招待リンク欲しいです", "I'm looking for a pass like this", "求一个Claude体验码，要求不高",
 	} {
 		for _, metadata := range []bool{false, true} {
 			p.text, p.links = text+" "+link, nil
@@ -192,6 +201,8 @@ func TestSignalCommercialIntentWithReferral(t *testing.T) {
 		"よかったらお使いください！(先着3名)", "欲しい人いたらどうぞ", "誰か使っといてください", "興味ある方はぜひ活用してみてください",
 		"Share Claude Code and earn $10 in usage credits", "毎週$500分のDuetクレジットが無料で付きます",
 		"ゲストパス 1 枚につき、Pro プランを 1 週間ご利用いただけます。ご友人がサブスクリプションに登録すると、$10 分の使用クレジットを受け取れます。",
+		"If they subscribe, you’ll get €10 of usage credits", "I'd get £10 if you sub. Win-win", "dostanę €10 🥺", "$10のクレジットが付いているかも",
+		"For anyone looking for a guest pass", "Yang butuh silakan ambil", "有需求的自取，领取要求：绑卡", "欲しい形に近づけてくれる",
 	} {
 		p.text = text + " " + link + "?promo=discount"
 		if got := requireSignal(t, p); !slices.Equal(got.codes, []string{"NS6KRleuZQ"}) {
@@ -211,6 +222,16 @@ func TestSignalStruckPasses(t *testing.T) {
 	p.text += " https://claude.ai/referral/NS6KRleuZQ"
 	if got := requireSignal(t, p); !slices.Equal(got.codes, []string{"NS6KRleuZQ"}) {
 		t.Fatalf("expected only the unstruck code: %+v", got)
+	}
+	p.text, p.links = "~~Free week of Claude Pro~~", nil
+	if candidate(p, p.at) != nil {
+		t.Fatal("accepted a struck offer")
+	}
+	// Outside Markdown, ~~ is decoration.
+	p = signalFixture()
+	p.text = "Claude 招待リンク~~ ~~https://claude.ai/referral/NS6KRleuZQ~~"
+	if got := requireSignal(t, p); !slices.Equal(got.codes, []string{"NS6KRleuZQ"}) {
+		t.Fatalf("decoration hid a pass: %+v", got)
 	}
 }
 

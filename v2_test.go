@@ -16,7 +16,7 @@ import (
 func TestChannelPreview(t *testing.T) {
 	const page = `<div class="bio">https://claude.ai/referral/111111111Q</div>
 <div data-post="Other/51"><div class="tgme_widget_message_text">Free week of Claude</div><time datetime="2026-10-01T10:00:00Z"></time></div>
-<div class="tgme_widget_message" data-post="Linuxdo_TG/52"><div><div class="tgme_widget_message_text js-message_text">Bagi<br/><a href="https://claude.ai/referral/NS6KRleuZQ?s=ios">pass</a></div></div><time datetime="2026-10-01T10:00:00+00:00"></time></div>
+<div class="tgme_widget_message" data-post="Linuxdo_TG/52"><div><a class="tgme_widget_message_reply"><div class="tgme_widget_message_text js-message_reply_text">Sudah habis</div></a><div class="tgme_widget_message_text js-message_text">Bagi<br/><a href="https://claude.ai/referral/NS6KRleuZQ?s=ios">pass</a></div></div><time datetime="2026-10-01T10:00:00+00:00"></time></div>
 <div data-post="linuxdo_tg/53"><div class="tgme_widget_message_text">Halo</div><time datetime="2026-10-01T10:00:01Z"></time></div>`
 	var posts []post
 	emit := func(p post) { posts = append(posts, p) }

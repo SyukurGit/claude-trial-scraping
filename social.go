@@ -514,6 +514,9 @@ func hackerNews(ctx context.Context, emit func(post)) error {
 		if err := getJSON(ctx, endpoint, &result); err != nil {
 			return err
 		}
+		if result.Hits == nil {
+			return errors.New("hasil pencarian Hacker News tidak sesuai")
+		}
 		for _, hit := range result.Hits {
 			if seen[hit.ObjectID] {
 				continue
@@ -733,6 +736,9 @@ func facebook(page, token string) func(context.Context, func(post)) error {
 		if err := request(ctx, http.MethodGet, endpoint, headers, nil, &result); err != nil {
 			return err
 		}
+		if result.Data == nil {
+			return errors.New("respons Facebook tidak sesuai")
+		}
 		for _, entry := range result.Data {
 			if !entry.Published {
 				continue
@@ -793,7 +799,14 @@ func reddit(id, secret, user string) func(context.Context, func(post)) error {
 				} `json:"data"`
 			}
 			if err := request(ctx, http.MethodGet, endpoint, headers, nil, &result); err != nil {
+				if statusCode(err) == http.StatusUnauthorized {
+					renewAt = time.Time{} // Revoked before expiry: renew on the next poll.
+					return errors.New("token Reddit ditolak; diperbarui pada polling berikutnya")
+				}
 				return err
+			}
+			if result.Data.Children == nil {
+				return errors.New("hasil Reddit tidak sesuai")
 			}
 			for _, child := range result.Data.Children {
 				entry := child.Data

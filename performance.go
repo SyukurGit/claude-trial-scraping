@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"math"
 	"math/bits"
 	"os"
@@ -161,11 +160,13 @@ func postHash(link string) uint64 {
 	if link == "" {
 		return 0
 	}
-	// HyperLogLog: use a stable hash so registers merge across restarts.
+	// HyperLogLog: use a stable hash (FNV-1a) so registers merge across restarts.
 	// Mix the high bits too, as many permalinks differ only in the last digit.
-	h := fnv.New64a()
-	h.Write([]byte(link))
-	return h.Sum64() * 0x9e3779b97f4a7c15
+	h := uint64(14695981039346656037)
+	for i := 0; i < len(link); i++ {
+		h = (h ^ uint64(link[i])) * 1099511628211
+	}
+	return h * 0x9e3779b97f4a7c15
 }
 
 func (s *scanTotals) countPost(hash uint64) {

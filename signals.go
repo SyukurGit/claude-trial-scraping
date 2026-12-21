@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 var postHosts = map[string][]string{
@@ -34,7 +35,7 @@ const (
 )
 
 var (
-	postURL      = regexp.MustCompile(`(?i)(?:^|[\s\p{Z}<(["'\x60“：，。、「（])((?:https://|claude\.ai/)[^\s\p{Z}<>"'\x60“”\])，。！、；」）]+)`)
+	postURL      = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(https://[^\s\p{Z}<>"'\x60“”\])，。！、；」）]+)|(?:^|[^A-Za-z0-9._@/-])(claude\.ai/[^\s\p{Z}<>"'\x60“”\])，。！、；」）]+)`)
 	referralPath = regexp.MustCompile(`^/referral/([A-Za-z0-9_-]{8,128})/?$`)
 	struck       = regexp.MustCompile(`(?s)~~.*?~~`)
 	unavailable  = regexp.MustCompile(`(?i)\b(?:` +
@@ -52,13 +53,14 @@ var (
 		`(?:join|gabung) (?:my |our |the )?(?:channel|grup|group|discord|telegram)|(?:use|pakai) (?:my |our )?(?:promo )?(?:kode|code) (?:for|to save)` +
 		`)\b|#ad\b|[$€£₹]\s*[1-9]\d*|限时优惠|折扣|代充|低价|出租|求购|싸게 판매|판매합니다|ขาย|bán (?:tài khoản|pass)|satılık|jualin`)
 	// Only exempt the disclosure itself. A second price or sales pitch still blocks the post.
-	disclosure = regexp.MustCompile(`(?i)\b(?:(?:i (?:may )?|i['’]ll |and )(?:get|receive|earn) \$[0-9]+ (?:in |of )?(?:(?:extra |usage )*credits?|extra usage)\b|(?:auto[- ]?renews?|automatically renews?) (?:at |for )?\$[0-9]+(?:\.[0-9]{2})?(?:/month| per month|/mo)\b)|\$[0-9]+\s*(?:分の)?(?:使用|利用|Duet ?)?クレジット`)
+	// The reward is 10 in the sharer's currency, so a bare $10, €10 or £10 is one in any language.
+	disclosure = regexp.MustCompile(`(?i)\b(?:(?:gets?|got|receives?|earns?) (?:an? )?[$€£₹]\s?[0-9]+(?:[.,][0-9]{2})?|(?:auto[- ]?renews?|automatically renews?) (?:at |for )?[$€£₹][0-9]+(?:\.[0-9]{2})?(?:/month| per month|/mo)\b)|[$€£₹]\s?10(?:[.,]?(?:$|[^0-9.,]))|[$€£₹][0-9]+\s*(?:分?の)?(?:使用|利用|Duet ?)?クレジット`)
 	passRequest = regexp.MustCompile(`(?i)\b(?:` +
 		`looking for|(?:can|could) (?:i (?:get|have|borrow)|(?:you|anyone|someone) (?:give|send|share|dm|spare))|does anyone have|anyone (?:have|got|willing to)|i (?:want (?:a|an|one)|need)|please share|` +
 		`share dong|minta|nyari|cari|butuh|siapa (?:(?:yang|yg) )?punya|ada (?:(?:yang|yg) )?(?:punya|mau bagi)|how to get|cara (?:dapat|dapet)` +
 		`|busco|alguien tiene|preciso de|procuro|je cherche|quelqu.un a|anyone spare` +
 		`|dicari|tolong kirim|xin (?:một |1 )?(?:pass|link)|preciso de um|me regalan|arayan` +
-		`)\b|求|谁有|哪位.*有|ください|欲しい|ищу|у кого есть|있으신|부탁|ขอหน่อย|ใครมี|cho mình xin|arıyorum`)
+		`)\b|求|谁有|哪位.*有|ください|(?:パス|リンク|コード|招待|枠)\s?(?:が|を)?\s?(?:欲しい|ほしい)|ищу|у кого есть|있으신|부탁|ขอหน่อย|ใครมี|cho mình xin|arıyorum`)
 	claudeName = regexp.MustCompile(`(?i)` + claudeProduct)
 	passTerms = regexp.MustCompile(`(?i)` + claudeProduct + `[^.!?;]{0,36}` + guestAccess + `|` + guestAccess + `[^.!?;]{0,36}` + claudeProduct +
 		`|\b(?:(?:\d+|spare|extra|free) claude (?:pro )?passes|(?:passes|pass) (?:for )?claude(?: pro)?|claude (?:pro )?pass(?:es)? (?:left|available)|slot claude gratis)\b` +
@@ -73,8 +75,9 @@ var (
 		`)\b|随意领取|请大家领取|免费邀请|分享给|发个免费|送|自取|配布中|先着|раздаю|дарю|나눔|공유합니다|แจก|chia sẻ|tặng|paylaşıyorum|veriyorum`)
 	directOffer = regexp.MustCompile(`(?i)\b(?:free week (?:of|for) claude|dm me for free claude (?:pro )?access|(?:ada|siapa) (?:(?:yang|yg) )?mau akses claude (?:pro )?gratis|` +
 		`(?:bagi(?:in)?|berbagi|sharing|giving away|grab|sikat) (?:a |trial )?(?:claude (?:pro )?(?:7[ -]?(?:days?|d|hari)|seminggu)|(?:7[ -]?(?:days?|d|hari)|seminggu) (?:of )?claude))\b|招待リンク`)
-	// Japanese offers end in ください too: お使いください, 試してみてください, 欲しい人.
-	politeOffer = regexp.MustCompile(`(?:お?使い|ご?利用|ご?活用|お?試し|お?受け?取り|ご?登録|(?:使っ|触っ|試し|利用し|活用し|登録し|受け?取っ)(?:て(?:おいて)?|といて)|てみて)\s?(?:ください|下さい)|欲しい(?:人|方)`)
+	// Offers can read like requests: お使いください, 欲しい人, anyone looking for, yang butuh, 有需求的自取.
+	politeOffer = regexp.MustCompile(`(?:お?使い|ご?利用|ご?活用|お?試し|お?受け?取り|ご?登録|(?:使っ|触っ|試し|利用し|活用し|登録し|受け?取っ|思っ)(?:て(?:おいて)?|といて)|てみて)\s?(?:ください|下さい)|欲しい(?:人|方)` +
+		`|(?i:\b(?:anyone|anybody|those|people|whoever|you(?:['’]re| are)?)(?: who(?:['’]s| is| are)?)? looking for\b|\b(?:yang|yg|siapa(?: aja)?) (?:lagi |masih )?(?:butuh|cari|nyari|minta)\b)|需求|要求|追求|有需要`)
 )
 
 // Most stream posts have no relevant text or metadata. Skip URL parsing and
@@ -160,7 +163,7 @@ func classify(p post, now time.Time) (*item, string) {
 		return nil, "usia"
 	}
 	originalText := p.text
-	if strings.Contains(originalText, "referral") || strings.Contains(originalText, "\u200b") || strings.Contains(originalText, "\u2060") {
+	if strings.Contains(originalText, "referral") || strings.ContainsAny(originalText, "\u200b\u200c\u200d\ufeff\u2060") {
 		p.text = normalizePass(originalText)
 	}
 	hint := signalHint(p.text)
@@ -168,7 +171,8 @@ func classify(p post, now time.Time) (*item, string) {
 		return nil, "pola"
 	}
 	text := p.text
-	if strings.Contains(text, "~~") {
+	// Only Markdown renders ~~ as a strike; elsewhere it is decoration.
+	if (p.source == "Reddit" || p.source == "V2EX") && strings.Contains(text, "~~") {
 		text = struck.ReplaceAllString(text, " ")
 	}
 	var codes []string
@@ -200,13 +204,21 @@ func classify(p post, now time.Time) (*item, string) {
 		var prose strings.Builder
 		pos := 0
 		for _, m := range postURL.FindAllStringSubmatchIndex(text, -1) {
-			link := text[m[2]:m[3]]
+			start, end := m[2], m[3]
+			if start < 0 {
+				start, end = m[4], m[5]
+			}
+			// Codes are ASCII: a glued word, emphasis or strike ends the link and stays prose.
+			if i := strings.IndexFunc(text[start:end], func(r rune) bool { return r == '*' || r == '~' || r >= utf8.RuneSelf && r != '…' }); i >= 0 {
+				end = start + i
+			}
+			link := text[start:end]
 			raw := strings.TrimRight(link, ".,;:!?")
 			if !strings.HasSuffix(raw, "…") && !strings.Contains(link[len(raw):], "...") {
-				add(raw)
+				add(strings.ReplaceAll(raw, `\_`, "_"))
 			}
-			prose.WriteString(text[pos:m[2]])
-			pos = m[3]
+			prose.WriteString(text[pos:start])
+			pos = end
 		}
 		if pos > 0 {
 			prose.WriteString(text[pos:])
@@ -229,7 +241,7 @@ func classify(p post, now time.Time) (*item, string) {
 	if passRequest.MatchString(text) && passRequest.MatchString(politeOffer.ReplaceAllString(text, " ")) {
 		return nil, "minta"
 	}
-	if len(codes) != 0 && strings.Contains(text, "$") {
+	if len(codes) != 0 && strings.ContainsAny(text, "$€£₹") {
 		text = disclosure.ReplaceAllString(text, " ")
 	}
 	if promotional.MatchString(text) {

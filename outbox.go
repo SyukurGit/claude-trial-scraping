@@ -211,8 +211,9 @@ func (t *telegram) deliver(ctx context.Context, input <-chan item) error {
 				sending = q
 				msg := notification(q.signal(), now)
 				silent = msg.Silent
+				// Finish a send already in flight on shutdown, or the restart would repeat it.
 				go func() {
-					id, err := t.send(ctx, msg)
+					id, err := t.send(context.WithoutCancel(ctx), msg)
 					done <- result{id, err}
 				}()
 			} else if !wake.IsZero() {

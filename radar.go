@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net/mail"
 	"os"
 	"path/filepath"
 	"strings"
@@ -74,6 +75,10 @@ func parseTime(s string) time.Time {
 			return t
 		}
 	}
+	// RFC 5322 also allows a one-digit day and no weekday.
+	if t, err := mail.ParseDate(s); err == nil {
+		return t
+	}
 	return time.Time{}
 }
 
@@ -116,6 +121,9 @@ func saveJSON(path string, v any) error {
 	}
 	defer os.Remove(f.Name())
 	err = json.NewEncoder(f).Encode(v)
+	if err == nil {
+		err = f.Sync() // A crash after the rename must not leave an empty file.
+	}
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}

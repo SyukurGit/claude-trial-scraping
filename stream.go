@@ -78,7 +78,9 @@ func liveSource(check bool) (source, error) {
 		data, err := os.ReadFile(j.file)
 		if err == nil {
 			if json.Unmarshal(data, &j.usage) != nil || j.usage.Bytes < 0 {
-				return source{}, errors.New("state kuota Jetstream tidak valid")
+				// A torn file must not stop the radar for good; recount from zero.
+				log.Print("State kuota Jetstream tidak valid; dihitung ulang dari nol.")
+				j.usage = streamUsage{}
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return source{}, err
@@ -124,6 +126,10 @@ func (j *jetstream) run(ctx context.Context, emit func(post)) (err error) {
 	}
 	defer decoder.Close()
 	endpoint := fmt.Sprintf("wss://%s/xrpc/network.bsky.jetstream.subscribeEvents?collections=app.bsky.feed.post&kinds=commit&zstdDictionary=%d&maxMessageSizeBytes=%d", host, id, frameLimit)
+	// Replaying posts too old to alert would only burn the daily budget.
+	if j.cursor < time.Now().Add(-staleAge).UnixMicro() {
+		j.cursor = 0
+	}
 	if j.cursor > 0 {
 		endpoint += "&cursor=" + strconv.FormatInt(j.cursor, 10)
 	}
@@ -171,8 +177,10 @@ func (j *jetstream) run(ctx context.Context, emit func(post)) (err error) {
 			if err := saveJSON(j.file, j.usage); err != nil {
 				return err
 			}
+			if now.Hour() != lastSave.Hour() { // Hourly is enough for a daily budget.
+				log.Printf("Jetstream: %.1f / %d MiB payload hari ini (UTC)", float64(j.usage.Bytes)/(1<<20), j.limit>>20)
+			}
 			lastSave = now
-			log.Printf("Jetstream: %.1f / %d MiB payload hari ini (UTC)", float64(j.usage.Bytes)/(1<<20), j.limit>>20)
 		}
 		if kind != websocket.MessageBinary {
 			return errors.New("Jetstream tidak menggunakan kompresi Zstd")
