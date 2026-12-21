@@ -25,12 +25,18 @@ const (
 	weirInterval   = 20 * time.Minute
 	weirUsageURL   = "https://api.weirapp.io/v1/usage"
 	maxSafeInteger = 1<<53 - 1
+
+	// Logged-out pages expect a browser. Yahoo indexes the t.co target, so url:
+	// finds Japanese posts linking a pass whatever their wording.
+	browserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
+	yahooQuery   = "url:claude.ai/referral"
 )
 
 var (
 	errWeirUsage    = errors.New("cek kuota Weir")
 	socialDigits    = regexp.MustCompile(`^[0-9]+$`)
 	mastodonAccount = regexp.MustCompile(`^[\w.-]+(?:@[\w.-]+)?$`)
+	yahooHighlight  = strings.NewReplacer("\tSTART\t", "", "\tEND\t", "")
 )
 
 func socialSources() ([]source, error) {
@@ -38,6 +44,7 @@ func socialSources() ([]source, error) {
 		{name: "Mastodon", interval: time.Minute, run: mastodon},
 		{name: "Threads (Fediverse)", interval: time.Minute, run: threadsFederated},
 		{name: "Threads (web)", interval: 30 * time.Second, run: threadsWeb()},
+		{name: "X (Yahoo JP)", interval: 15 * time.Second, run: yahooRealtime()},
 		{name: "V2EX", interval: 90 * time.Second, run: v2ex},
 		{name: "Hacker News", interval: 45 * time.Second, run: hackerNews},
 	}
@@ -320,6 +327,55 @@ func weirReddit(ctx context.Context, headers http.Header, _ time.Time, limit int
 	return len(results.Data), nil
 }
 
+type yahooEntry struct {
+	ID        string `json:"id"`
+	CreatedAt int64  `json:"createdAt"`
+	UserID    string `json:"userId"`
+	Text      string `json:"displayText"`
+	URLs      []struct {
+		Expanded string `json:"expandedUrl"`
+	} `json:"urls"`
+}
+
+// yahooRealtime reads Yahoo! JAPAN realtime search, which lists Japanese posts
+// on X about 8 seconds after posting without login. Its page polls this JSON
+// API; the HTML is 25 times larger and hides the newest post in a "best" slot.
+func yahooRealtime() func(context.Context, func(post)) error {
+	history := make(xHistory)
+	endpoint := "https://search.yahoo.co.jp/realtime/api/v1/pagination?" + url.Values{"p": {yahooQuery}, "rkf": {"3"}, "b": {"0"}, "results": {"10"}}.Encode()
+	headers := http.Header{"User-Agent": {browserAgent}, "Accept": {"application/json"}}
+	return func(ctx context.Context, emit func(post)) error {
+		var page struct {
+			Timeline *struct {
+				Entry []yahooEntry `json:"entry"`
+			} `json:"timeline"`
+		}
+		if err := request(ctx, http.MethodGet, endpoint, headers, nil, &page); err != nil {
+			return err
+		}
+		if page.Timeline == nil {
+			return errors.New("hasil pencarian Yahoo tidak sesuai")
+		}
+		// Weir's shape: both X routes share x.com/i/status URLs, so alerts
+		// dedupe, and the same mass-posting filter applies.
+		results := make([]xResult, len(page.Timeline.Entry))
+		for i := range page.Timeline.Entry {
+			entry, result := &page.Timeline.Entry[i], &results[i]
+			result.ID, result.Text, result.Author.ID = entry.ID, yahooHighlight.Replace(entry.Text), entry.UserID
+			if entry.CreatedAt > 0 {
+				result.CreatedAt = time.Unix(entry.CreatedAt, 0).UTC().Format(time.RFC3339)
+			}
+			for _, link := range entry.URLs {
+				if link.Expanded != "" {
+					result.Entities.URLs = append(result.Entities.URLs, link.Expanded)
+				}
+			}
+		}
+		history.publish(results, time.Now(), emit)
+		return nil
+	}
+}
+
 type mastodonStatus struct {
 	ID         string `json:"id"`
 	URL        string `json:"url"`
@@ -581,7 +637,7 @@ func threadsWeb() func(context.Context, func(post)) error {
 		polls++
 		// Without browser navigation headers Meta serves an empty shell.
 		headers := http.Header{
-			"User-Agent":                {"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"},
+			"User-Agent":                {browserAgent},
 			"Accept":                    {"text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"},
 			"Accept-Language":           {"en-US,en;q=0.9"},
 			"Sec-Fetch-Dest":            {"document"},

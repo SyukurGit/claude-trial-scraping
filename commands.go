@@ -441,6 +441,13 @@ func (t *telegram) mediaText(feeds []source, name string) string {
 				return b.String()
 			}
 		}
+		if name == "X" && slices.Contains(v.names, "X (Yahoo JP)") {
+			b.WriteString("Yahoo JP: pencarian realtime Yahoo! JAPAN tanpa login, 10 pos X berbahasa Jepang terbaru yang menautkan claude.ai/referral, apa pun kata-katanya. Yahoo membuka tautan t.co sendiri dan pos muncul sekitar 8 detik setelah diposting. Pos bukan bahasa Jepang dan tawaran tanpa tautan tidak terjangkau.\n\n")
+			if !slices.Contains(v.names, "X (Weir Free)") {
+				b.WriteString("Weir nonaktif. Untuk pencarian X global, atur RADAR_WEIR_KEY dengan izin read:x di env VPS lalu restart bot. Jangan kirim token ke chat.")
+				return b.String()
+			}
+		}
 		if name != "Reddit" || configured(feeds, "Reddit (Weir Free)") {
 			b.WriteString(g.about)
 		}

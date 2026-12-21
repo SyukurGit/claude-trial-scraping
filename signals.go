@@ -52,7 +52,7 @@ var (
 		`(?:join|gabung) (?:my |our |the )?(?:channel|grup|group|discord|telegram)|(?:use|pakai) (?:my |our )?(?:promo )?(?:kode|code) (?:for|to save)` +
 		`)\b|#ad\b|[$€£₹]\s*[1-9]\d*|限时优惠|折扣|代充|低价|出租|求购|싸게 판매|판매합니다|ขาย|bán (?:tài khoản|pass)|satılık|jualin`)
 	// Only exempt the disclosure itself. A second price or sales pitch still blocks the post.
-	disclosure = regexp.MustCompile(`(?i)\b(?:(?:i (?:may )?(?:get|receive|earn)|i['’]ll (?:get|receive|earn)) \$[0-9]+ (?:in |of )?(?:(?:extra |usage )*credits?|extra usage)\b|(?:auto[- ]?renews?|automatically renews?) (?:at |for )?\$[0-9]+(?:\.[0-9]{2})?(?:/month| per month|/mo)\b)`)
+	disclosure = regexp.MustCompile(`(?i)\b(?:(?:i (?:may )?|i['’]ll |and )(?:get|receive|earn) \$[0-9]+ (?:in |of )?(?:(?:extra |usage )*credits?|extra usage)\b|(?:auto[- ]?renews?|automatically renews?) (?:at |for )?\$[0-9]+(?:\.[0-9]{2})?(?:/month| per month|/mo)\b)|\$[0-9]+\s*(?:分の)?(?:使用|利用|Duet ?)?クレジット`)
 	passRequest = regexp.MustCompile(`(?i)\b(?:` +
 		`looking for|(?:can|could) (?:i (?:get|have|borrow)|(?:you|anyone|someone) (?:give|send|share|dm|spare))|does anyone have|anyone (?:have|got|willing to)|i (?:want (?:a|an|one)|need)|please share|` +
 		`share dong|minta|nyari|cari|butuh|siapa (?:(?:yang|yg) )?punya|ada (?:(?:yang|yg) )?(?:punya|mau bagi)|how to get|cara (?:dapat|dapet)` +
@@ -73,6 +73,8 @@ var (
 		`)\b|随意领取|请大家领取|免费邀请|分享给|发个免费|送|自取|配布中|先着|раздаю|дарю|나눔|공유합니다|แจก|chia sẻ|tặng|paylaşıyorum|veriyorum`)
 	directOffer = regexp.MustCompile(`(?i)\b(?:free week (?:of|for) claude|dm me for free claude (?:pro )?access|(?:ada|siapa) (?:(?:yang|yg) )?mau akses claude (?:pro )?gratis|` +
 		`(?:bagi(?:in)?|berbagi|sharing|giving away|grab|sikat) (?:a |trial )?(?:claude (?:pro )?(?:7[ -]?(?:days?|d|hari)|seminggu)|(?:7[ -]?(?:days?|d|hari)|seminggu) (?:of )?claude))\b|招待リンク`)
+	// Japanese offers end in ください too: お使いください, 試してみてください, 欲しい人.
+	politeOffer = regexp.MustCompile(`(?:お?使い|ご?利用|ご?活用|お?試し|お?受け?取り|ご?登録|(?:使っ|触っ|試し|利用し|活用し|登録し|受け?取っ)(?:て(?:おいて)?|といて)|てみて)\s?(?:ください|下さい)|欲しい(?:人|方)`)
 )
 
 // Most stream posts have no relevant text or metadata. Skip URL parsing and
@@ -224,7 +226,7 @@ func classify(p post, now time.Time) (*item, string) {
 	if unavailable.MatchString(text) {
 		return nil, "habis"
 	}
-	if passRequest.MatchString(text) {
+	if passRequest.MatchString(text) && passRequest.MatchString(politeOffer.ReplaceAllString(text, " ")) {
 		return nil, "minta"
 	}
 	if len(codes) != 0 && strings.Contains(text, "$") {

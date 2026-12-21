@@ -174,7 +174,7 @@ func TestSignalCommercialIntentWithReferral(t *testing.T) {
 		"Claude Pro Rp15k", "Like + repost to enter",
 		"Claude for only $9 per month", "Join my Telegram for your free guest pass",
 		"#ad Try Claude now", "Follow & RT to win a Claude pass", "Ada yg punya pass seperti ini?",
-		"Claude guest pass code: NS6KRleuZQ · beli paket murah",
+		"Claude guest pass code: NS6KRleuZQ · beli paket murah", "Claudeの招待リンク送ってください",
 	} {
 		for _, metadata := range []bool{false, true} {
 			p.text, p.links = text+" "+link, nil
@@ -187,7 +187,12 @@ func TestSignalCommercialIntentWithReferral(t *testing.T) {
 		}
 	}
 	p.links = nil
-	for _, text := range []string{"", "I want to share a spare guest pass", "Gratis, tidak perlu kartu", "Nih, ambil aja"} {
+	for _, text := range []string{
+		"", "I want to share a spare guest pass", "Gratis, tidak perlu kartu", "Nih, ambil aja",
+		"よかったらお使いください！(先着3名)", "欲しい人いたらどうぞ", "誰か使っといてください", "興味ある方はぜひ活用してみてください",
+		"Share Claude Code and earn $10 in usage credits", "毎週$500分のDuetクレジットが無料で付きます",
+		"ゲストパス 1 枚につき、Pro プランを 1 週間ご利用いただけます。ご友人がサブスクリプションに登録すると、$10 分の使用クレジットを受け取れます。",
+	} {
 		p.text = text + " " + link + "?promo=discount"
 		if got := requireSignal(t, p); !slices.Equal(got.codes, []string{"NS6KRleuZQ"}) {
 			t.Errorf("lost a legitimate referral: %+v", got)

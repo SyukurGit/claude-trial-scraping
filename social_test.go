@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -184,5 +185,39 @@ func TestXMassPostingWindow(t *testing.T) {
 	h.publish([]xResult{makePost("a", "6")}, now, emit)
 	if !slices.Equal(got, []string{"https://x.com/i/status/6"}) {
 		t.Fatalf("mute did not expire: %v", got)
+	}
+}
+
+func TestYahooRealtimeSearch(t *testing.T) {
+	const found = `{"id":"2134509235656614167","createdAt":1790000000,"userId":"1981","displayText":"\tSTART\tclaude\tEND\t pro の\tSTART\t1週間\tEND\t無料コード使う人いたら\tSTART\tどうぞ\tEND\t https://t.co/H6Dth8aVtG",` +
+		`"urls":[{"displayUrl":"claude.ai/referral/NS6KRleuZQ…","expandedUrl":"https://claude.ai/referral/NS6KRleuZQ?s=ios","url":"https://t.co/H6Dth8aVtG"}]}`
+	pages := []string{
+		`{"timeline":{"head":{"totalResultsAvailable":2},"entry":[` + found + `,{"id":"not-an-id","createdAt":1790000000,"displayText":"claude"}],"mediaTweet":[]}}`,
+		`{"timeline":{"head":{"totalResultsAvailable":0},"entry":[],"mediaTweet":[]}}`,
+		`{"error":"maintenance"}`,
+	}
+	useTestTransport(t, func(req *http.Request) (int, string) {
+		q := req.URL.Query()
+		if req.URL.Host != "search.yahoo.co.jp" || req.URL.Path != "/realtime/api/v1/pagination" || q.Get("p") != yahooQuery || q.Get("results") != "10" || req.Header.Get("User-Agent") != browserAgent {
+			t.Fatalf("not the realtime search API: %s", req.URL)
+		}
+		page := pages[0]
+		pages = pages[1:]
+		return 200, page
+	})
+	run := yahooRealtime()
+	var got []post
+	if err := run(t.Context(), func(p post) { got = append(got, p) }); err != nil || len(got) != 1 {
+		t.Fatalf("want only the valid post: %+v, %v", got, err)
+	}
+	p := got[0]
+	if it := candidate(p, p.at); p.source != "X" || p.url != "https://x.com/i/status/2134509235656614167" || strings.Contains(p.text, "\t") || it == nil || !slices.Equal(it.codes, []string{"NS6KRleuZQ"}) {
+		t.Fatalf("lost the X post link, clean text or t.co target: %+v", p)
+	}
+	if err := run(t.Context(), func(post) { t.Fatal("empty search returned a post") }); err != nil {
+		t.Fatalf("empty search counted as failure: %v", err)
+	}
+	if err := run(t.Context(), nil); err == nil {
+		t.Fatal("response without a timeline counted as a successful scan")
 	}
 }
