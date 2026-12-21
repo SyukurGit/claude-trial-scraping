@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -37,6 +38,7 @@ func TestJetstreamLinkMetadataAndClock(t *testing.T) {
 func TestJetstreamBudgetSurvivesRestartAndResetsUTC(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 	t.Setenv("RADAR_JETSTREAM_MIB_DAY", "1")
+	t.Setenv("RADAR_TG_TOKEN", "42:test") // Each bot keeps its own budget file.
 	day := time.Date(2026, time.October, 1, 23, 59, 59, 0, time.UTC)
 	var u streamUsage
 	if u.count(day, 99, 100) || !u.count(day, 1, 100) || u.count(day.Add(time.Second), 1, 100) || u.Bytes != 1 {
@@ -47,7 +49,7 @@ func TestJetstreamBudgetSurvivesRestartAndResetsUTC(t *testing.T) {
 		t.Fatal(err)
 	}
 	synctest.Test(t, func(t *testing.T) {
-		if err := saveJSON(dir+"/jetstream.json", streamUsage{Day: time.Now().Unix() / 86400, Bytes: 1 << 20}); err != nil {
+		if err := saveJSON(dir+"/42.jetstream.json", streamUsage{Day: time.Now().Unix() / 86400, Bytes: 1 << 20}); err != nil {
 			t.Fatal(err)
 		}
 		feed, err := liveSource(false)
@@ -127,6 +129,64 @@ func TestThreadsGoogleAlert(t *testing.T) {
 	if candidate(posts[0], now.Add(staleAge)) != nil {
 		t.Fatal("an updated entry revived an old alert")
 	}
+}
+
+func TestGoogleAlertFreshFromFirstSight(t *testing.T) {
+	const endpoint = "https://www.google.com/alerts/feeds/123/789"
+	t.Setenv("RADAR_FEEDS", "")
+	t.Setenv("RADAR_THREADS_RSS", "")
+	t.Setenv("RADAR_X_RSS", endpoint)
+	feeds, err := feedSources()
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(feeds, func(s source) bool { return s.name == "X"+alertSuffix })
+	if i < 0 {
+		t.Fatal("missing X source")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		var entries string
+		list := func(id string, age time.Duration) {
+			entries += `<entry><title>https://claude.ai/referral/NS6KRleu` + id + `Q</title><link href="https://x.com/a/status/` + id + `"/><published>` + time.Now().Add(-age).Format(time.RFC3339) + `</published></entry>`
+		}
+		useTestTransport(t, func(r *http.Request) (int, string) {
+			if r.URL.Host == "api.telegram.org" {
+				return 200, `{"ok":true,"result":{"chat":{"type":"private","id":23},"message_id":1}}`
+			}
+			return 200, `<feed xmlns="http://www.w3.org/2005/Atom">` + entries + `</feed>`
+		})
+		read := func() map[string]*item {
+			got := make(map[string]*item)
+			if err := feeds[i].run(t.Context(), func(p post) { got[strings.TrimPrefix(p.url, "https://x.com/i/status/")] = candidate(p, time.Now()) }); err != nil {
+				t.Fatal(err)
+			}
+			return got
+		}
+		list("1", 40*time.Minute)
+		if got := read(); len(got) != 1 || got["1"] != nil {
+			t.Fatalf("entry listed before start alerted: %v", got)
+		}
+		list("2", 45*time.Minute) // Listed late, as Google Alerts does.
+		list("3", indexAge)       // Too old even on first sight.
+		got := read()
+		if len(got) != 3 || got["1"] != nil || got["2"] == nil || got["3"] != nil {
+			t.Fatalf("wrong first-sight freshness: %v", got)
+		}
+		it := got["2"]
+		it.route = feeds[i].name
+		tg := &telegram{endpoint: "https://api.telegram.org/bot42:test/", chat: 23, path: filepath.Join(t.TempDir(), "42.json"), seen: make(map[string]int64)}
+		if err := drainAlert(t, tg, *it); err != nil || len(tg.seen) != 1 {
+			t.Fatalf("late entry was not delivered: %v", err)
+		}
+		time.Sleep(staleAge - time.Second)
+		if read()["2"] == nil {
+			t.Fatal("late entry expired inside its first-sight window")
+		}
+		time.Sleep(time.Second)
+		if read()["2"] != nil {
+			t.Fatal("late entry stayed fresh past its first-sight window")
+		}
+	})
 }
 
 func TestThreadsAlertDestinations(t *testing.T) {

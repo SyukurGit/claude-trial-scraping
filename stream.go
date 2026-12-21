@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -67,7 +68,13 @@ func liveSource(check bool) (source, error) {
 		if err != nil {
 			return source{}, err
 		}
-		j.file = filepath.Join(dir, "jetstream.json")
+		// Bots sharing a state directory must not share one daily budget.
+		name := "jetstream.json"
+		if token := env("RADAR_TG_TOKEN"); telegramToken.MatchString(token) {
+			id, _, _ := strings.Cut(token, ":")
+			name = id + ".jetstream.json"
+		}
+		j.file = filepath.Join(dir, name)
 		data, err := os.ReadFile(j.file)
 		if err == nil {
 			if json.Unmarshal(data, &j.usage) != nil || j.usage.Bytes < 0 {

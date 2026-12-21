@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -178,7 +179,7 @@ func TestMonitorPartialWeirOutage(t *testing.T) {
 		}
 		v := tg.board.view()
 		detail := connectionInfo(feed, v.sources[0])
-		if v.healthy || v.sources[1].State != "ok" || !strings.Contains(detail, "503") || !strings.Contains(detail, "kuota") {
+		if tg.board.health() != "degraded" || v.sources[1].State != "ok" || !strings.Contains(detail, "503") || !strings.Contains(detail, "kuota") || !strings.Contains(detail, "internal_error") {
 			t.Fatalf("partial outage must stay visible: %+v, %s", v, detail)
 		}
 	})
@@ -248,6 +249,66 @@ func TestMonitorWeirReusesOnlyIdleRedditPace(t *testing.T) {
 		monitor(ctx, x, tg, nil)
 		if time.Since(start) != 30*time.Minute {
 			t.Fatal("X did not return to shared pacing when Reddit recovered")
+		}
+	})
+}
+
+func TestWeirRefusalRetriesWhenCapacityReturns(t *testing.T) {
+	res := &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"37"}},
+		Body: io.NopCloser(strings.NewReader(`{"error":{"code":"rate_limit_exceeded","message":"Busy","details":{"reason":"free_capacity","retryAfterSeconds":37}}}`))}
+	refusal := responseError(res)
+	if retryDelay(refusal) != 37*time.Second || refusal.Error() != "HTTP 429 free_capacity" {
+		t.Fatalf("lost Weir refusal detail: %v after %v", refusal, retryDelay(refusal))
+	}
+	res.Body = io.NopCloser(strings.NewReader(`{"error":{"code":"Bearer secret.token"}}`))
+	if err := responseError(res); err.Error() != "HTTP 429" {
+		t.Fatalf("free text from a response reached the error: %v", err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		start := time.Now()
+		var checks []time.Duration
+		feed := source{name: "X (Weir Free)", interval: weirInterval, pollDelay: func() time.Duration { return 12 * time.Minute }}
+		feed.run = func(context.Context, func(post)) error {
+			checks = append(checks, time.Since(start))
+			if len(checks) == 3 {
+				cancel()
+				return ctx.Err()
+			}
+			return refusal
+		}
+		tg := &telegram{logOnly: true, board: newStatusBoard([]source{feed})}
+		monitor(ctx, feed, tg, nil)
+		if len(checks) != 3 || checks[1] != 37*time.Second || checks[2] != 74*time.Second {
+			t.Fatalf("free refusal was not retried when capacity returned: %v", checks)
+		}
+		if detail := connectionInfo(feed, tg.board.view().sources[0]); !strings.Contains(detail, "free_capacity") {
+			t.Fatalf("refusal reason hidden: %s", detail)
+		}
+	})
+}
+
+func TestHeartbeatWaitsAndPausesWhileDown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		start := time.Now()
+		pings := make(chan time.Duration, 4)
+		useTestTransport(t, func(*http.Request) (int, string) {
+			pings <- time.Since(start)
+			return 200, "OK"
+		})
+		b := newStatusBoard([]source{{name: "Mastodon"}})
+		b.set("Mastodon", "ok", checkInfo{})
+		b.queueState([]*queuedAlert{{Attempts: 1}})
+		go heartbeat(ctx, "https://hc-ping.com/test", b)
+		time.Sleep(7 * time.Minute)
+		b.queueState(nil)
+		time.Sleep(4 * time.Minute)
+		cancel()
+		if len(pings) != 1 || <-pings != 10*time.Minute {
+			t.Fatal("heartbeat must wait one interval and pause while alerts cannot be delivered")
 		}
 	})
 }

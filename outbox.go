@@ -15,10 +15,11 @@ type queuedAlert struct {
 	Keys, Codes        []string
 	RetryAt            time.Time `json:"retry_at,omitzero"`
 	Attempts           int       `json:"attempts,omitempty"`
+	Arrived            time.Time `json:"arrived,omitzero"` // First sight of a late index entry.
 }
 
 func (q *queuedAlert) signal() item {
-	return item{route: q.Route, source: q.Source, url: q.URL, at: q.At, keys: q.Keys, codes: q.Codes}
+	return item{route: q.Route, source: q.Source, url: q.URL, at: q.At, arrived: q.Arrived, keys: q.Keys, codes: q.Codes}
 }
 
 func (t *telegram) enqueue(it item) error {
@@ -41,7 +42,7 @@ func (t *telegram) enqueue(it item) error {
 		duplicates -= len(fresh.keys)
 	}
 	t.perf.duplicate(it.route, duplicates)
-	if fresh == nil || now.Sub(it.at) >= staleAge {
+	if fresh == nil || now.Sub(windowStart(it.at, it.arrived)) >= staleAge {
 		return nil
 	}
 	if t.logOnly {
@@ -57,7 +58,7 @@ func (t *telegram) enqueue(it item) error {
 	for _, key := range fresh.keys {
 		t.reserved[key] = 1
 	}
-	t.pending = append(t.pending, &queuedAlert{Route: it.route, Source: it.source, URL: it.url, At: it.at, Keys: fresh.keys, Codes: fresh.codes})
+	t.pending = append(t.pending, &queuedAlert{Route: it.route, Source: it.source, URL: it.url, At: it.at, Arrived: it.arrived, Keys: fresh.keys, Codes: fresh.codes})
 	return t.save()
 }
 
@@ -76,7 +77,7 @@ func (t *telegram) next(now time.Time) (*queuedAlert, time.Time, error) {
 	before := len(t.pending)
 	for i := 0; i < len(t.pending); {
 		q := t.pending[i]
-		expires := q.At.Add(staleAge)
+		expires := windowStart(q.At, q.Arrived).Add(staleAge)
 		if !now.Before(expires) {
 			t.remove(i)
 			t.board.drop()
@@ -111,9 +112,9 @@ func (t *telegram) finish(q *queuedAlert, silent bool, messageID int64, err erro
 	now := time.Now()
 	if err != nil {
 		log.Printf("Telegram: %v", err)
-		switch statusCode(err) {
-		case 401, 403, 404:
-			return err // Invalid bot or chat access. Leave pending intact.
+		switch code := statusCode(err); code {
+		case 401, 404:
+			return err // Invalid bot token. Leave pending intact.
 		case 400:
 			t.board.drop() // A malformed message must not poison the queue.
 		default:
@@ -121,9 +122,14 @@ func (t *telegram) finish(q *queuedAlert, silent bool, messageID int64, err erro
 			if delay <= 0 {
 				delay = min(15*time.Second, time.Second<<min(q.Attempts, 4))
 			}
+			if code == 403 {
+				// The owner blocked the bot. Exiting would only restart into the
+				// same refusal: retry rarely, report down and let alerts expire.
+				delay = max(delay, 10*time.Minute)
+			}
 			q.Attempts++
 			q.RetryAt = now.Add(delay)
-			if statusCode(err) == 429 {
+			if code == 429 || code == 403 {
 				t.blockedUntil = q.RetryAt
 			}
 			return t.save()

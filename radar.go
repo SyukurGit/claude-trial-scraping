@@ -12,11 +12,15 @@ import (
 const (
 	maxAge   = 3 * time.Minute
 	staleAge = 30 * time.Minute
+	// Google Alerts lists entries late. One first seen after start stays
+	// alertable while its own timestamp is younger than this.
+	indexAge = 6 * time.Hour
 )
 
 type post struct {
 	source, url, text string
 	at                time.Time
+	arrived           time.Time // First sight in a late index feed; zero elsewhere.
 	links             []string
 	feedHost          string // Only configured RSS/Atom hosts, never taken from a post.
 }
@@ -32,7 +36,7 @@ type source struct {
 type item struct {
 	route       string // Exact feed, distinct from the platform shown on the alert.
 	source, url string
-	at          time.Time
+	at, arrived time.Time
 	keys, codes []string
 }
 
@@ -71,6 +75,15 @@ func parseTime(s string) time.Time {
 		}
 	}
 	return time.Time{}
+}
+
+// windowStart opens the staleAge window: the post time, or the first sight
+// of an entry that a late index listed after the radar started.
+func windowStart(at, arrived time.Time) time.Time {
+	if arrived.After(at) {
+		return arrived
+	}
+	return at
 }
 
 func wait(ctx context.Context, d time.Duration) bool {

@@ -62,7 +62,7 @@ Tanpa kode, harus ada konteks akses Claude. “Review pass”, “lab trial” a
 Link langsung dengan format kode normal: notifikasi biasa selama umur postingan di bawah 30 menit.
 Tawaran tanpa kode: selalu senyap. Kode berformat tidak lazim hanya muncul di /janggal.
 Mulai 30 menit: dilewati. Mode biasa tetap mengikuti pengaturan Telegram dan HP.
-Untuk semua jalur Google Alerts, umur dihitung dari waktu entri feed. Postingan aslinya bisa lebih lama.
+Google Alerts baru memuat entri sekitar 30 menit setelah waktu indeksnya. Untuk jalur ini, 30 menit dihitung sejak entri pertama terlihat radar, selama entri berumur di bawah 6 jam. Entri yang sudah ada saat radar mulai memakai waktu entri.
 
 Kode yang sama, atau postingan yang sama tanpa kode, tidak dikirim ulang selama 24 jam. Edit yang menambah kode bisa terdeteksi selama postingan masih dipantau. Klaim tetap manual.
 
@@ -349,7 +349,7 @@ func (t *telegram) statusText() string {
 			b.WriteString("menyambung…\n")
 		}
 	}
-	b.WriteString("\nBaru ≈ pos unik bertanggal sejak bot mulai, dibaca saat berumur <30 menit. Google memakai waktu indeks. Pemindaian dan kandidat bisa berulang. Konfirmasi Telegram bukan bukti HP berbunyi.")
+	b.WriteString("\nBaru ≈ pos unik bertanggal sejak bot mulai, dibaca saat berumur <30 menit. Google Alerts memakai waktu entri pertama terlihat. Pemindaian dan kandidat bisa berulang. Konfirmasi Telegram bukan bukti HP berbunyi.")
 	return b.String()
 }
 
@@ -417,7 +417,7 @@ func (t *telegram) mediaText(feeds []source, name string) string {
 			b.WriteString("Live nonaktif. Untuk mengaktifkan, atur RADAR_JETSTREAM_MIB_DAY di atas 0.\n\n")
 		}
 		if slices.ContainsFunc(v.names, func(n string) bool { return sameSource(name, n) && strings.HasSuffix(n, alertSuffix) }) {
-			b.WriteString("Google Alerts: judul, cuplikan, dan tautan postingan publik yang diindeks Google. Jalur ini tidak memakai Weir atau API media sosial. Hasil bisa terlambat atau terlewat. Umur dihitung dari entri feed, bukan waktu posting.\n\n")
+			b.WriteString("Google Alerts: judul, cuplikan, dan tautan postingan publik yang diindeks Google. Jalur ini tidak memakai Weir atau API media sosial. Hasil bisa terlambat atau terlewat. Jendela 30 menit dihitung sejak entri pertama terlihat, selama entri berumur di bawah 6 jam, bukan dari waktu posting.\n\n")
 			if name == "Facebook" && slices.Contains(v.names, "Facebook grup fokus"+alertSuffix) {
 				b.WriteString("Grup fokus: Claude Code en Español, Claude Thailand Community, Claude Cowork Thailand, Claude AI & AI Agents Việt Nam dan Claude VN. Peringkat berdasarkan temuan ada di /komunitas.\n\n")
 			}
@@ -467,12 +467,18 @@ func connectionInfo(f source, s sourceStatus) string {
 		switch {
 		case s.check.timeout:
 			reason += " (timeout)"
-		case s.check.code == 429:
-			reason += " (HTTP 429, dibatasi)"
-		case s.check.code == 503:
-			reason += " (HTTP 503, layanan tidak tersedia)"
 		case s.check.code != 0:
-			reason += fmt.Sprintf(" (HTTP %d)", s.check.code)
+			detail := fmt.Sprintf("HTTP %d", s.check.code)
+			switch s.check.code {
+			case 429:
+				detail += ", dibatasi"
+			case 503:
+				detail += ", layanan tidak tersedia"
+			}
+			if s.check.reason != "" {
+				detail += ", " + s.check.reason
+			}
+			reason += " (" + detail + ")"
 		}
 		if s.State == "berhenti" {
 			return reason + " · cek akses lalu restart"
@@ -508,8 +514,9 @@ func (t *telegram) connectionText(ctx context.Context, feeds []source) string {
 	if !slices.ContainsFunc(feeds, func(f source) bool { return f.name == "Threads" }) {
 		b.WriteString("Threads API: nonaktif · indeks dan Fediverse terpisah\n")
 	}
+	fmt.Fprintf(&b, "Kesehatan radar: %s\n", t.board.health())
 	if env("RADAR_PING_URL") != "" {
-		b.WriteString("Heartbeat: aktif, ping tiap 5 mnt\n")
+		b.WriteString("Heartbeat: ping tiap 5 mnt, ditahan saat down (alert gagal terkirim atau semua jalur terganggu ≥30 mnt)\n")
 	} else {
 		b.WriteString("Heartbeat: nonaktif (isi RADAR_PING_URL untuk alarm kalau radar mati)\n")
 	}

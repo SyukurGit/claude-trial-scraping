@@ -14,7 +14,8 @@ import (
 	"time"
 )
 
-// /healthz reflects each prolonged outage, even if other routes still work.
+// A route failing this long degrades the radar. Every route failing this long
+// takes it down, as does an alert waiting for a Telegram retry.
 const unhealthyAfter = 30 * time.Minute
 
 // Names safe to publish as-is. Others may embed a Facebook page ID or a private
@@ -43,6 +44,7 @@ func publicSource(name string) bool {
 type checkInfo struct {
 	elapsed time.Duration
 	code    int
+	reason  string // Validated provider code such as free_capacity.
 	retryAt time.Time
 	usage   bool
 	timeout bool
@@ -237,6 +239,11 @@ func (b *statusBoard) interval(feed source) time.Duration {
 func (b *statusBoard) coverage() (online, outage bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.reach()
+}
+
+// reach is coverage for a caller that holds b.mu.
+func (b *statusBoard) reach() (online, outage bool) {
 	outage = len(b.sources) > 0
 	for _, s := range b.sources {
 		if s.State == "ok" {
@@ -249,13 +256,30 @@ func (b *statusBoard) coverage() (online, outage bool) {
 	return false, outage
 }
 
+// health is "down" while an alert waits for a Telegram retry or every route
+// has failed for unhealthyAfter; only then do /healthz and the heartbeat fail.
+// One route failing that long, stopped or out of quota makes it "degraded".
+func (b *statusBoard) health() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, outage := b.reach(); outage || b.retrying > 0 {
+		return "down"
+	}
+	for _, s := range b.sources {
+		if s.State == "berhenti" || s.State == "jeda kuota" || s.State == "gagal" && time.Since(s.Since) >= unhealthyAfter {
+			return "degraded"
+		}
+	}
+	return "ok"
+}
+
 // boardView is a consistent copy. names holds the internal source names, which
 // may be private; sources[i].Name is the public label.
 type boardView struct {
 	started, lastAlert time.Time
 	alerts, silent     int
 	pending, retrying, dropped int
-	telegram, healthy  bool
+	telegram           bool
 	names              []string
 	sources            []sourceStatus
 }
@@ -266,7 +290,6 @@ func (b *statusBoard) view() boardView {
 	v := boardView{started: b.started, lastAlert: b.lastAlert, alerts: b.alerts, telegram: !b.logOnly, names: b.order}
 	v.silent = b.silent
 	v.pending, v.retrying, v.dropped = b.pending, b.retrying, b.dropped
-	v.healthy = b.retrying == 0
 	v.sources = make([]sourceStatus, 0, len(b.order))
 	for _, name := range b.order {
 		s := *b.sources[name]
@@ -274,9 +297,6 @@ func (b *statusBoard) view() boardView {
 		s.recent = scanTotals{}
 		if name == "Bluesky (live Zstd)" && s.lastPost.After(s.LastOK) {
 			s.LastOK = s.lastPost.UTC().Truncate(time.Second)
-		}
-		if s.State == "berhenti" || s.State == "jeda kuota" || s.State == "gagal" && time.Since(s.Since) >= unhealthyAfter {
-			v.healthy = false
 		}
 		v.sources = append(v.sources, s)
 	}
@@ -305,12 +325,9 @@ func (b *statusBoard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Retrying  int            `json:"retrying"`
 		Dropped   int            `json:"dropped"`
 		Sources   []sourceStatus `json:"sources"`
-	}{Status: "ok", Started: v.started, Telegram: v.telegram, Alerts: v.alerts, Sources: v.sources}
+	}{Status: b.health(), Started: v.started, Telegram: v.telegram, Alerts: v.alerts, Sources: v.sources}
 	report.Silent = v.silent
 	report.Pending, report.Retrying, report.Dropped = v.pending, v.retrying, v.dropped
-	if !v.healthy {
-		report.Status = "degraded"
-	}
 	if !v.lastAlert.IsZero() {
 		report.LastAlert = &v.lastAlert
 	}
@@ -319,7 +336,7 @@ func (b *statusBoard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Content-Type-Options", "nosniff")
 	if r.URL.Path == "/healthz" {
 		h.Set("Content-Type", "text/plain; charset=utf-8")
-		if report.Status != "ok" {
+		if report.Status == "down" {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
 		fmt.Fprintln(w, report.Status)

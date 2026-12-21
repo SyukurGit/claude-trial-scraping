@@ -146,11 +146,11 @@ func TestStatusBudgetAndFallback(t *testing.T) {
 	b.set(live.name, "jeda kuota", checkInfo{})
 	r := httptest.NewRecorder()
 	b.ServeHTTP(r, httptest.NewRequest(http.MethodGet, "/healthz", nil))
-	if r.Code != 503 || b.interval(search) != 30*time.Second {
-		t.Fatalf("quota pause mishandled: %d, %s", r.Code, b.interval(search))
+	if r.Code != http.StatusOK || r.Body.String() != "degraded\n" || b.interval(search) != 30*time.Second {
+		t.Fatalf("quota pause mishandled: %d %s, %s", r.Code, r.Body, b.interval(search))
 	}
 	b.set(live.name, "ok", checkInfo{})
-	if !b.view().healthy || b.interval(search) != time.Minute {
+	if b.health() != "ok" || b.interval(search) != time.Minute {
 		t.Fatal("recovery did not reset search interval and health")
 	}
 }
@@ -175,7 +175,7 @@ func TestOutboxCooldownAndPrivateStats(t *testing.T) {
 		if err := tg.load(); err != nil {
 			t.Fatal(err)
 		}
-		if tg.board.view().healthy {
+		if tg.board.health() != "down" {
 			t.Fatal("retrying alerts were not reported")
 		}
 		p.text = "claude.ai/referral/NS6KRleuZQ"

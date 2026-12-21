@@ -207,7 +207,7 @@ func (r *oddReview) separate(it *item, now time.Time) bool {
 			n++
 			continue
 		}
-		r.add(code, it.at, now)
+		r.add(code, windowStart(it.at, it.arrived), now)
 	}
 	clear(it.codes[n:])
 	clear(it.keys[n:])

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,13 +10,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
 
 // API tokens can occur in headers, query strings and even the request path.
-// Never follow redirects or propagate an upstream URL, body or headers to logs.
+// Never follow redirects or log an upstream URL, headers or free-form body text.
 var client = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
 	return http.ErrUseLastResponse
 }}
@@ -23,9 +25,15 @@ var client = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) er
 type httpFailure struct {
 	status int
 	delay  time.Duration
+	reason string // Short machine code from the error body, never free text.
 }
 
-func (e *httpFailure) Error() string { return fmt.Sprintf("HTTP %d", e.status) }
+func (e *httpFailure) Error() string {
+	if e.reason != "" {
+		return fmt.Sprintf("HTTP %d %s", e.status, e.reason)
+	}
+	return fmt.Sprintf("HTTP %d", e.status)
+}
 
 func statusCode(err error) int {
 	var e *httpFailure
@@ -43,6 +51,18 @@ func retryDelay(err error) time.Duration {
 	return 0
 }
 
+func failureReason(err error) string {
+	var e *httpFailure
+	if errors.As(err, &e) {
+		return e.reason
+	}
+	return ""
+}
+
+// Weir names a refusal in error.details.reason (free_capacity,
+// reddit_refusing) or error.code. Accept only a short machine code.
+var failureCode = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
+
 func responseError(res *http.Response) error {
 	e := &httpFailure{status: res.StatusCode}
 	retry := res.Header.Get("Retry-After")
@@ -51,16 +71,28 @@ func responseError(res *http.Response) error {
 	} else if until, err := http.ParseTime(retry); err == nil {
 		e.delay = time.Until(until)
 	}
-	if e.status == http.StatusTooManyRequests && e.delay <= 0 {
-		var body struct {
-			Parameters struct {
-				Retry uint32 `json:"retry_after"`
+	// Telegram may give its wait only in parameters.retry_after.
+	var body struct {
+		Error      json.RawMessage
+		Parameters struct {
+			Retry uint32 `json:"retry_after"`
+		}
+	}
+	if json.NewDecoder(io.LimitReader(res.Body, 8192)).Decode(&body) == nil {
+		var weir struct {
+			Code    string
+			Details struct{ Reason string }
+		}
+		if json.Unmarshal(body.Error, &weir) == nil {
+			if reason := cmp.Or(weir.Details.Reason, weir.Code); failureCode.MatchString(reason) {
+				e.reason = reason
 			}
 		}
-		if json.NewDecoder(io.LimitReader(res.Body, 8192)).Decode(&body) == nil && body.Parameters.Retry > 0 {
+	}
+	if e.status == http.StatusTooManyRequests && e.delay <= 0 {
+		e.delay = 15 * time.Minute
+		if body.Parameters.Retry > 0 {
 			e.delay = time.Duration(body.Parameters.Retry) * time.Second
-		} else {
-			e.delay = 15 * time.Minute
 		}
 	}
 	return e

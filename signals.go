@@ -154,7 +154,7 @@ func candidate(p post, now time.Time) *item {
 
 func classify(p post, now time.Time) (*item, string) {
 	age := now.Sub(p.at)
-	if p.at.IsZero() || age >= staleAge || age < -30*time.Second {
+	if p.at.IsZero() || age < -30*time.Second || age >= indexAge || now.Sub(windowStart(p.at, p.arrived)) >= staleAge {
 		return nil, "usia"
 	}
 	originalText := p.text
@@ -248,7 +248,7 @@ func classify(p post, now time.Time) (*item, string) {
 	if len(original) > 2048 {
 		return nil, "url"
 	}
-	it := &item{source: p.source, url: original, at: p.at, codes: codes}
+	it := &item{source: p.source, url: original, at: p.at, arrived: p.arrived, codes: codes}
 	// A later edit with actual codes must alert even after a text-only offer.
 	if len(codes) == 0 {
 		it.keys = []string{digest(it.url)}
@@ -287,7 +287,10 @@ func unseen(it item, seen map[string]int64) *item {
 func notification(it item, now time.Time) message {
 	age := now.Sub(it.at)
 	elapsed, unit := max(age, 0)/time.Second, "dtk"
-	if elapsed >= 120 {
+	switch {
+	case elapsed >= 2*3600: // A Google Alerts entry can be hours old.
+		elapsed, unit = elapsed/3600, "jam"
+	case elapsed >= 120:
 		elapsed, unit = elapsed/60, "mnt"
 	}
 	signal := "Tawaran tanpa URL terdeteksi."

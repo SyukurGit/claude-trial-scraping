@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -30,7 +31,32 @@ func TestStatusPageIsLoopbackOnlyAndRedacted(t *testing.T) {
 	if code != http.StatusOK || !strings.Contains(body, `"degraded"`) || !strings.Contains(body, "Mastodon") || strings.Contains(body, "1234567890") || strings.Contains(body, "intranet") {
 		t.Fatalf("status page leaks or hides state: %s", body)
 	}
-	if code, _ := get("/healthz"); code != http.StatusServiceUnavailable {
-		t.Fatalf("stopped source must fail the health check, got %d", code)
+	if code, body := get("/healthz"); code != http.StatusOK || body != "degraded\n" {
+		t.Fatalf("one stopped route must not fail the health check: %d %s", code, body)
 	}
+	b.queueState([]*queuedAlert{{Attempts: 1}})
+	if code, body := get("/healthz"); code != http.StatusServiceUnavailable || body != "down\n" {
+		t.Fatalf("undeliverable alerts must fail the health check: %d %s", code, body)
+	}
+}
+
+func TestHealthDownOnlyWhenEveryRouteFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newStatusBoard([]source{{name: "Mastodon"}, {name: "V2EX"}})
+		b.set("Mastodon", "gagal", checkInfo{})
+		b.set("V2EX", "ok", checkInfo{})
+		time.Sleep(unhealthyAfter)
+		if got := b.health(); got != "degraded" {
+			t.Fatalf("one prolonged route outage reported %s", got)
+		}
+		b.set("V2EX", "gagal", checkInfo{})
+		time.Sleep(unhealthyAfter - time.Second)
+		if got := b.health(); got != "degraded" {
+			t.Fatalf("a fresh failure counted as a full outage: %s", got)
+		}
+		time.Sleep(time.Second)
+		if got := b.health(); got != "down" {
+			t.Fatalf("every route failing for the outage window reported %s", got)
+		}
+	})
 }

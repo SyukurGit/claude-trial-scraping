@@ -256,10 +256,16 @@ func TestTelegramStaleRetryAndPermanentError(t *testing.T) {
 		if err := drainAlert(t, tg, it); err != nil || time.Since(start) != 2*time.Second || calls != 2 || len(tg.seen) != 0 {
 			t.Fatalf("stale delivery: %d attempts, %v", calls, err)
 		}
-		code = 403
-		tg.status(t.Context(), "status")
+		// A blocked bot keeps the radar running: retry rarely until the alert expires.
+		code, start = 403, time.Now().UTC()
 		it.at = start
-		if err := drainAlert(t, tg, it); statusCode(err) != code || calls != 4 || len(tg.seen) != 0 {
+		if err := drainAlert(t, tg, it); err != nil || calls != 5 || time.Since(start) != staleAge || len(tg.seen) != 0 {
+			t.Fatalf("blocked bot: %d attempts in %s, %v", calls, time.Since(start), err)
+		}
+		code = 401
+		tg.status(t.Context(), "status")
+		it.at = time.Now().UTC()
+		if err := drainAlert(t, tg, it); statusCode(err) != code || calls != 7 || len(tg.seen) != 0 {
 			t.Fatalf("permanent failure: %d attempts, %v", calls, err)
 		}
 	})
