@@ -1,0 +1,113 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const (
+	maxAge   = 3 * time.Minute
+	staleAge = 30 * time.Minute
+)
+
+type post struct {
+	source, url, text string
+	at                time.Time
+	links             []string
+	feedHost          string // Only configured RSS/Atom hosts, never taken from a post.
+}
+
+type source struct {
+	name     string
+	interval time.Duration // Zero for a continuous stream.
+	pollDelay func() time.Duration // Weir adjusts the next poll to the remaining free grant.
+	run      func(context.Context, func(post)) error
+	quota    func() (used, limit int64) // Daily payload bytes; only the live stream has one.
+}
+
+type item struct {
+	route       string // Exact feed, distinct from the platform shown on the alert.
+	source, url string
+	at          time.Time
+	keys, codes []string
+}
+
+type button struct {
+	Text string `json:"text"`
+	URL  string `json:"url,omitempty"`
+	Data string `json:"callback_data,omitempty"`
+}
+
+type markup struct {
+	Rows [][]button `json:"inline_keyboard"`
+}
+
+type preview struct {
+	Disabled bool `json:"is_disabled"`
+}
+
+type message struct {
+	ChatID  int64    `json:"chat_id"`
+	Text    string   `json:"text"`
+	Reply   *markup  `json:"reply_markup,omitempty"`
+	Preview *preview `json:"link_preview_options,omitempty"`
+	Protect bool     `json:"protect_content,omitempty"`
+	Silent  bool     `json:"disable_notification,omitempty"`
+}
+
+func env(key string) string { return strings.TrimSpace(os.Getenv(key)) }
+
+func parseTime(s string) time.Time {
+	if s == "" {
+		return time.Time{}
+	}
+	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05-0700", time.RubyDate, time.RFC1123Z, time.RFC1123} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t
+		}
+	}
+	return time.Time{}
+}
+
+func wait(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
+	}
+}
+
+func stateDir() (string, error) {
+	home := env("LOCALAPPDATA")
+	if home == "" {
+		var err error
+		home, err = os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+	}
+	dir := filepath.Join(home, "ClaudeRadar")
+	return dir, os.MkdirAll(dir, 0700)
+}
+
+// Rename within the same directory so a failed write cannot truncate live state.
+func saveJSON(path string, v any) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".radar-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	err = json.NewEncoder(f).Encode(v)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
+}
