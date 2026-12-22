@@ -23,6 +23,7 @@ const (
 	xQuery         = `(url:claude.ai/referral OR "claude.ai/referral" OR (Claude ("guest pass" OR "guest passes" OR "free week" OR "7 hari") ("I have" OR sharing OR FCFS OR bagi))) -filter:retweets`
 	redditQuery    = `url:claude.ai/referral OR "claude.ai/referral" OR (Claude AND ("guest pass" OR "guest passes" OR "free week" OR "7 hari gratis"))`
 	weirInterval   = 20 * time.Minute
+	weirXAge       = time.Minute // Passes on X are claimed before a later alert helps.
 	weirUsageURL   = "https://api.weirapp.io/v1/usage"
 	maxSafeInteger = 1<<53 - 1
 

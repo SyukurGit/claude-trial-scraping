@@ -253,6 +253,34 @@ func TestMonitorWeirReusesOnlyIdleRedditPace(t *testing.T) {
 	})
 }
 
+func TestMonitorDropsStaleWeirX(t *testing.T) {
+	for _, tc := range []struct {
+		route string
+		age   time.Duration
+		sent  int
+	}{
+		{"X (Weir Free)", time.Minute, 1},
+		{"X (Weir Free)", time.Minute + time.Second, 0},
+		{"X (Yahoo JP)", time.Minute + time.Second, 1},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			feed := source{name: tc.route, interval: weirInterval}
+			feed.run = func(_ context.Context, emit func(post)) error {
+				emit(post{source: "X", url: "https://x.com/i/status/1", at: time.Now().Add(-tc.age), text: "https://claude.ai/referral/aB0-cD_e12"})
+				cancel()
+				return nil
+			}
+			queue := make(chan item, 1)
+			monitor(ctx, feed, &telegram{logOnly: true, board: newStatusBoard([]source{feed})}, queue)
+			if len(queue) != tc.sent {
+				t.Errorf("%s at %v: queued %d alerts, want %d", tc.route, tc.age, len(queue), tc.sent)
+			}
+		})
+	}
+}
+
 func TestWeirRefusalRetriesWhenCapacityReturns(t *testing.T) {
 	res := &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"37"}},
 		Body: io.NopCloser(strings.NewReader(`{"error":{"code":"rate_limit_exceeded","message":"Busy","details":{"reason":"free_capacity","retryAfterSeconds":37}}}`))}

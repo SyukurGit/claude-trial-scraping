@@ -103,6 +103,9 @@ func monitor(ctx context.Context, feed source, tg *telegram, queue chan<- item) 
 		}
 		now := time.Now()
 		it, reason := classify(p, now)
+		if it != nil && feed.name == "X (Weir Free)" && now.Sub(p.at) > weirXAge {
+			it, reason = nil, "usia"
+		}
 		hash := postHash(p.url)
 		tg.perf.observe(feed.name, hash, reason)
 		if strings.HasSuffix(feed.name, alertSuffix) || p.source == "Threads" {

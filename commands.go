@@ -61,7 +61,7 @@ Tanpa kode, harus ada konteks akses Claude. “Review pass”, “lab trial” a
 
 Link langsung dengan format kode normal: notifikasi biasa selama umur postingan di bawah 30 menit.
 Tawaran tanpa kode: selalu senyap. Kode berformat tidak lazim hanya muncul di /janggal.
-Mulai 30 menit: dilewati. Mode biasa tetap mengikuti pengaturan Telegram dan HP.
+Mulai 30 menit: dilewati. Khusus X lewat Weir: dilewati jika lebih dari 1 menit. Mode biasa tetap mengikuti pengaturan Telegram dan HP.
 Google Alerts baru memuat entri sekitar 30 menit setelah waktu indeksnya. Untuk jalur ini, 30 menit dihitung sejak entri pertama terlihat radar, selama entri berumur di bawah 6 jam. Entri yang sudah ada saat radar mulai memakai waktu entri.
 
 Kode yang sama, atau postingan yang sama tanpa kode, tidak dikirim ulang selama 24 jam. Edit yang menambah kode bisa terdeteksi selama postingan masih dipantau. Klaim tetap manual.
@@ -86,7 +86,7 @@ Pencarian berjalan tiap 60 detik saat live aktif, 30 detik saat live terganggu a
 	{"RSS/Atom", "Feed bawaan: V2EX Claude dan topik terbaru NodeLoc. Judul, ringkasan, isi, dan tautan dibaca ulang, bukan hanya judul. Feed HTTPS tambahan bisa diatur lewat RADAR_FEEDS.", ""},
 	{"Threads", "API resmi: hingga 100 pos terbaru untuk “claude” per cek. Setelah 6 cek dengan hasil dari akun lain, bergantian mencari “claude.ai/referral” dan “guest pass”. Pencarian publik perlu persetujuan Meta. Pos akun sendiri tidak dihitung.", "RADAR_THREADS_TOKEN dengan persetujuan pencarian publik atau RADAR_THREADS_RSS untuk Google Alerts"},
 	{"Facebook", "Graph API mengambil hingga 50 postingan terbit per halaman pilihan. Teks dan tautan lampiran diperiksa. Ini bukan pencarian seluruh Facebook, grup privat, atau profil pribadi.", "RADAR_FB_TOKEN dan RADAR_FB_PAGES (ID halaman yang diizinkan), RADAR_BOX_KEY dan RADAR_FB_BOX_GROUPS untuk grup lewat box Simular, atau RADAR_FB_RSS untuk Google Alerts"},
-	{"X", "Weir Free mencari referral dan tawaran pass Claude, maksimal 5 hasil per cek. Kutipan dibaca dengan waktu asli bila tersedia. Akun dengan lebih dari 3 postingan referral terdeteksi dalam 24 jam disaring. Jadwal mengikuti kredit gratis. Saat Reddit ditolak dengan 429/503, jeda setelah cek X yang sukses dipangkas separuh, minimal 5 menit.", "RADAR_WEIR_KEY dengan izin read:x atau RADAR_X_RSS untuk Google Alerts"},
+	{"X", "Weir Free mencari referral dan tawaran pass Claude, maksimal 5 hasil per cek. Postingan berumur lebih dari 1 menit tidak dikirim karena pass di X cepat habis. Kutipan dibaca dengan waktu asli bila tersedia. Akun dengan lebih dari 3 postingan referral terdeteksi dalam 24 jam disaring. Jadwal mengikuti kredit gratis. Saat Reddit ditolak dengan 429/503, jeda setelah cek X yang sukses dipangkas separuh, minimal 5 menit.", "RADAR_WEIR_KEY dengan izin read:x atau RADAR_X_RSS untuk Google Alerts"},
 	{"Reddit", "Weir Free mencari postingan terbaru se-Reddit dari satu jam terakhir. Judul, isi, dan tautan tujuan diperiksa, bukan komentar. Postingan silang dan yang dihapus dilewati. Jadwal menyesuaikan kuota gratis bersama X.", "RADAR_WEIR_REDDIT_KEY dengan izin read:reddit atau RADAR_REDDIT_RSS untuk Google Alerts"},
 }
 
