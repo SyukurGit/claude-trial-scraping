@@ -17,6 +17,7 @@ const (
 	xQuery       = `(url:claude.ai/referral OR "claude.ai/referral") -filter:retweets`
 	weirInterval = 20 * time.Minute // Until the first search has read the credit balance.
 	weirXAge     = time.Minute      // Passes on X are claimed before a later alert helps.
+	weirWindow   = 15 * time.Minute // X counts its rate limits over this long.
 	weirUsageURL = "https://api.weirapp.io/v1/usage"
 
 	// Yahoo indexes the t.co target, so url: finds Japanese posts linking a
@@ -153,6 +154,47 @@ func (h xHistory) publish(results []xResult, now time.Time, emit func(post)) {
 	}
 }
 
+// xWindow predicts when X's rate window reopens. At busy hours free accounts
+// use up their share within 20 seconds of that, so a search must arrive then.
+type xWindow struct {
+	next time.Time // The expected reopening.
+	full time.Time // When the window was last known to be used up.
+}
+
+// track learns from a search made at now and corrects a refusal's Retry-After.
+// Weir names the second the window reopens, or a whole window when it does not
+// know, which lands mid-window again and again; its estimate for the free
+// share can overshoot too. So never wait past the expected reopening, search
+// every 10 seconds around it, then once a minute until the window shows
+// itself. Refused searches are free.
+func (w *xWindow) track(err error, now time.Time) {
+	var refusal *httpFailure
+	errors.As(err, &refusal)
+	switch {
+	case failureReason(err) == "source_capacity":
+		w.full = now
+		if refusal.delay < weirWindow {
+			w.next = now.Add(refusal.delay)
+			w.full = w.next
+		}
+	case (err == nil || failureReason(err) == "free_capacity") && !w.full.IsZero():
+		// It reopened since. One-minute checks place that within a minute.
+		w.next, w.full = w.full.Add(weirWindow), time.Time{}
+	}
+	if refusal == nil || refusal.status != http.StatusTooManyRequests {
+		return
+	}
+	switch wait := w.next.Sub(now); {
+	case wait > 0:
+		refusal.delay = min(refusal.delay, wait)
+	case refusal.delay != weirWindow: // Weir knows.
+	case wait > -75*time.Second:
+		refusal.delay = 10 * time.Second
+	default:
+		refusal.delay = time.Minute
+	}
+}
+
 func weirSource(key string) source {
 	search := weirX()
 	headers := http.Header{"Authorization": {"Bearer " + key}}
@@ -160,7 +202,8 @@ func weirSource(key string) source {
 	average := 1.0
 	var delay atomic.Int64
 	delay.Store(int64(weirInterval))
-	feed := source{name: weirName, interval: weirInterval}
+	var window xWindow
+	feed := source{name: weirName, interval: weirInterval, keyed: true}
 	feed.pollDelay = func() time.Duration { return time.Duration(delay.Load()) }
 	feed.run = func(ctx context.Context, emit func(post)) error {
 		var usage struct {
@@ -175,6 +218,7 @@ func weirSource(key string) source {
 			return errors.New("pencarian dilewati: perlu akun Weir Free aktif dengan kuota gratis yang cukup")
 		}
 		count, err := search(ctx, headers, now, limit, emit)
+		window.track(err, now)
 		if err != nil {
 			return err
 		}
@@ -183,7 +227,7 @@ func weirSource(key string) source {
 		// Each one covers only the last weirXAge, so spend what is left of
 		// the grant on shorter gaps.
 		average += (float64(1+count) - average) / 8
-		delay.Store(int64(max(2*time.Minute, time.Duration(float64(perCredit)*average))))
+		delay.Store(int64(max(weirXAge, time.Duration(float64(perCredit)*average))))
 		return nil
 	}
 	return feed

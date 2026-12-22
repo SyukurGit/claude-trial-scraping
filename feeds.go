@@ -278,45 +278,6 @@ func parseFeed(r io.Reader, feed feedSpec, emit func(post)) error {
 	}
 }
 
-// Google Alerts lists an entry only once its own timestamp is about half an
-// hour old, so entry age alone never looks fresh. The first read after start
-// is a baseline. An entry listed later is fresh from first sight while its
-// own timestamp is younger than indexAge.
-func arrivals(read func(context.Context, func(post)) error) func(context.Context, func(post)) error {
-	type sighting struct{ at, arrived time.Time }
-	var known map[string]sighting // Nil until the baseline read succeeds.
-	return func(ctx context.Context, emit func(post)) error {
-		var batch []post
-		if err := read(ctx, func(p post) { batch = append(batch, p) }); err != nil {
-			return err
-		}
-		now := time.Now()
-		// Remember an entry that drops out until it is too old to alert, so
-		// a later reappearance is not mistaken for a new one.
-		next := make(map[string]sighting, len(known))
-		for u, s := range known {
-			if now.Sub(s.at) < indexAge {
-				next[u] = s
-			}
-		}
-		for i := range batch {
-			p := &batch[i]
-			s, ok := known[p.url]
-			if !ok && known != nil && now.Sub(p.at) < indexAge {
-				s.arrived = now
-			}
-			s.at = p.at
-			p.arrived = s.arrived
-			next[p.url] = s
-		}
-		known = next
-		for _, p := range batch {
-			emit(p)
-		}
-		return nil
-	}
-}
-
 func feedSources() ([]source, error) {
 	// The topic-specific Atom feed also covers posts pushed out of V2EX's
 	// short latest-topics window between polls.
@@ -355,7 +316,7 @@ func feedSources() ([]source, error) {
 			return fetch(ctx, http.MethodGet, endpoint, nil, nil, func(r io.Reader) error { return parseFeed(r, feed, emit) })
 		}
 		if feed.platform != "" {
-			name, interval, run = route.name(), time.Minute, arrivals(run)
+			name, interval = route.name(), time.Minute
 		} else {
 			for n := 2; names[name]; n++ {
 				name = "RSS/Atom " + base.Hostname() + " #" + strconv.Itoa(n)

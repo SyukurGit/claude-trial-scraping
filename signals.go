@@ -168,8 +168,7 @@ func candidate(p post, now time.Time) *item {
 }
 
 func classify(p post, now time.Time) (*item, string) {
-	age := now.Sub(p.at)
-	if p.at.IsZero() || age < -30*time.Second || age >= indexAge || now.Sub(windowStart(p.at, p.arrived)) >= staleAge {
+	if age := now.Sub(p.at); p.at.IsZero() || age < -30*time.Second || age >= staleAge {
 		return nil, "usia"
 	}
 	originalText := p.text
@@ -270,7 +269,7 @@ func classify(p post, now time.Time) (*item, string) {
 	if len(original) > 2048 {
 		return nil, "url"
 	}
-	it := &item{source: p.source, url: original, at: p.at, arrived: p.arrived, codes: codes, keys: make([]string, len(codes))}
+	it := &item{source: p.source, url: original, at: p.at, codes: codes, keys: make([]string, len(codes))}
 	for i, code := range codes {
 		it.keys[i] = digest(code)
 	}

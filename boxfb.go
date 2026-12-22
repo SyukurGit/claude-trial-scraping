@@ -53,7 +53,7 @@ func boxFacebookSource(key, groups string) (source, error) {
 		}
 		minutes = n
 	}
-	return source{name: boxFacebookName, interval: time.Duration(minutes) * time.Minute, run: boxFacebook(key, ids)}, nil
+	return source{name: boxFacebookName, interval: time.Duration(minutes) * time.Minute, keyed: true, run: boxFacebook(key, ids)}, nil
 }
 
 func boxFacebook(key string, groups []string) func(context.Context, func(post)) error {
@@ -91,14 +91,15 @@ func boxFacebook(key string, groups []string) func(context.Context, func(post)) 
 			}
 		}
 		var out string
-		if err := c.tool(ctx, "shell", map[string]any{"command": command, "timeout_s": 90}, 100*time.Second, &out); err != nil {
+		if err := c.tool(ctx, "shell", map[string]any{"command": command, "timeout_s": 110}, 120*time.Second, &out); err != nil {
 			return err
 		}
 		return emitBoxScan(out, emit)
 	}
 }
 
-// The scanner prints gzip+base64 JSON: one token the shell never trims.
+// The scanner prints gzip+base64 JSON on one line and keeps it short: the
+// shell drops the middle of any output over about 30 KB.
 func emitBoxScan(out string, emit func(post)) error {
 	start := strings.Index(out, "H4sI")
 	if start < 0 {

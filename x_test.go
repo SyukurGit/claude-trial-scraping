@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -189,6 +190,46 @@ func TestWeirDoesNotSearchPaidAccount(t *testing.T) {
 	if err := weirSource("test").run(t.Context(), nil); err == nil {
 		t.Fatal("X did not signal unavailable free access")
 	}
+}
+
+// At busy hours X's window opens for free accounts for a few seconds only.
+// Weir mostly does not know when, or names a time past the next reopening.
+func TestWeirHitsReopeningWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Hour)
+		defer cancel()
+		usage := fmt.Sprintf(`{"data":{"tier":"free","spendingPaused":false,"available":4500,"balance":4500,"freeGrant":{"remaining":4500,"resetsAt":%q}}}`,
+			time.Now().UTC().Add(10*24*time.Hour).Format(time.RFC3339))
+		const window = weirWindow + 2*time.Second // Reopenings drift.
+		opened := time.Now().Add(-7 * time.Minute)
+		served := make(map[time.Duration]bool)
+		searches := 0
+		useTestTransport(t, func(r *http.Request) (int, string) {
+			if r.URL.Path == "/v1/usage" {
+				return 200, usage
+			}
+			searches++
+			switch at := time.Since(opened); {
+			case at%window < 15*time.Second:
+				served[at/window] = true
+				return 200, `{"data":[]}`
+			case at%window < time.Minute:
+				return 429, `{"error":{"details":{"reason":"free_capacity"}},"parameters":{"retry_after":890}}`
+			}
+			return 429, `{"error":{"details":{"reason":"source_capacity"}}}`
+		})
+		feed := weirSource("test")
+		monitor(ctx, feed, &telegram{logOnly: true, board: newStatusBoard([]source{feed})}, nil)
+		// The first reopening shows the rhythm; every later one must be hit.
+		for n := time.Duration(2); n <= 12; n++ {
+			if !served[n] {
+				t.Errorf("missed window %d", n)
+			}
+		}
+		if searches > 80 {
+			t.Errorf("%d searches in three hours", searches)
+		}
+	})
 }
 
 func TestWeirSearchesOnlyTheLastMinute(t *testing.T) {

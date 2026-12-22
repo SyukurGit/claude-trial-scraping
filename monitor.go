@@ -38,7 +38,7 @@ func monitor(ctx context.Context, feed source, tg *telegram, queue chan<- item) 
 		hash := postHash(p.url)
 		tg.perf.observe(feed.name, hash, reason)
 		tg.perf.discover(p, now, it, reason)
-		tg.board.scan(feed.name, hash, windowStart(p.at, p.arrived), it != nil)
+		tg.board.scan(feed.name, hash, p.at, it != nil)
 		if it != nil {
 			it.route = feed.name
 			select {
@@ -75,14 +75,16 @@ func monitor(ctx context.Context, feed source, tg *telegram, queue chan<- item) 
 		default:
 			connected = false
 			log.Printf("%s: %v", feed.name, err)
+			code, retry := statusCode(err), retryDelay(err)
 			usage := errors.Is(err, errWeirUsage)
+			delay = max(delay, retry, backoff)
 			if feed.pollDelay != nil {
-				switch code := statusCode(err); {
-				case (code == 429 || code == 503 || code == 504) && retryDelay(err) > 0:
+				switch {
+				case retry > 0 && (code == 429 || code == 503 || code == 504):
 					// Refusals are free and Weir's Retry-After marks when
 					// capacity returns. Waiting longer only misses posts.
-					delay = retryDelay(err)
-				case usage || code == 429 || code == 503:
+					delay = retry
+				case usage || code == 503:
 					// Only accelerate uncharged failures. A search timeout may
 					// have spent credits; keep its normal grant-based interval.
 					weirBackoff = min(15*time.Minute, max(2*time.Minute, 2*weirBackoff))
@@ -91,21 +93,18 @@ func monitor(ctx context.Context, feed source, tg *telegram, queue chan<- item) 
 			}
 			// Jetstream can reject a retired dictionary or a single region;
 			// try a new dictionary and region instead of stopping permanently.
-			if feed.interval > 0 {
-				switch statusCode(err) {
-				case 403, 404:
-					// Public feeds can be temporarily restricted. Don't hammer
-					// them, but don't require a manual restart after recovery.
-					delay = max(delay, 15*time.Minute)
-				case 400, 401, 402:
-					tg.board.set(feed.name, "berhenti", checkInfo{code: statusCode(err), reason: failureReason(err)})
+			if feed.interval > 0 && code >= 400 && code <= 404 {
+				if feed.keyed && code <= 402 {
+					tg.board.set(feed.name, "berhenti", checkInfo{code: code, reason: failureReason(err)})
 					tg.status(ctx, fmt.Sprintf("Claude Radar: %s berhenti (%v). Periksa akses lalu restart radar.", feed.name, err))
 					return
 				}
+				// Public sites refuse a busy address for a while. Don't hammer
+				// them, but don't require a manual restart after recovery.
+				delay = max(delay, 15*time.Minute)
 			}
-			delay = max(delay, retryDelay(err), backoff)
 			tg.board.set(feed.name, "gagal", checkInfo{
-				code: statusCode(err), reason: failureReason(err), retryAt: time.Now().Add(delay),
+				code: code, reason: failureReason(err), retryAt: time.Now().Add(delay),
 				usage: usage, timeout: errors.Is(err, context.DeadlineExceeded),
 			})
 			backoff = min(time.Minute, 2*backoff)

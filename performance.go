@@ -45,6 +45,7 @@ type performanceAlert struct {
 	Lag    time.Duration
 	Codes  []string `json:",omitempty"` // SHA-256 keys, never the codes themselves
 	Vote   string   `json:",omitempty"`
+	Voted  int64    `json:",omitempty"` // First rating, in Unix milliseconds like At.
 }
 
 func loadPerformance(path string) (*performance, error) {
@@ -206,9 +207,10 @@ func (p *performance) delivered(route string, keys []string, lag time.Duration, 
 	})
 }
 
-func (p *performance) feedback(messageID int64, vote string) string {
+// feedback stores a rating and reports whether it changed.
+func (p *performance) feedback(messageID int64, vote string) (reply string, saved bool) {
 	if p == nil || messageID <= 0 || !slices.Contains(voteLabels[:], vote) {
-		return "Penilaian tidak valid."
+		return "Penilaian tidak valid.", false
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -219,20 +221,23 @@ func (p *performance) feedback(messageID int64, vote string) string {
 			continue
 		}
 		if a.Vote == vote {
-			return "Penilaian ini sudah tercatat."
+			return "Penilaian ini sudah tercatat.", false
 		}
-		old := a.Vote
+		old := *a
+		if a.Vote == "" {
+			a.Voted = time.Now().UnixMilli()
+		}
 		a.Vote = vote
 		if p.saveLocked() != nil {
-			a.Vote = old
-			return "Gagal menyimpan penilaian. Coba lagi."
+			*a = old
+			return "Gagal menyimpan penilaian. Coba lagi.", false
 		}
 		if vote == "ok" {
 			vote = "berhasil"
 		}
-		return "Tercatat: " + vote + "."
+		return "Tercatat: " + vote + ".", true
 	}
-	return "Alert tidak ditemukan atau sudah lewat 7 hari."
+	return "Alert tidak ditemukan atau sudah lewat 7 hari.", false
 }
 
 func (s *scanTotals) distinctPosts() int64 {
@@ -257,6 +262,7 @@ type performanceRow struct {
 	unique int
 	lags   []time.Duration
 	votes  [len(voteLabels)]int
+	waits  []time.Duration // From alert to first rating.
 }
 
 func (p *performance) ranking(feeds []source) []*performanceRow {
@@ -302,6 +308,9 @@ func (p *performance) ranking(feeds []source) []*performanceRow {
 		if i := slices.Index(voteLabels[:], a.Vote); i >= 0 {
 			r.votes[i]++
 		}
+		if a.Voted > 0 {
+			r.waits = append(r.waits, time.Duration(a.Voted-a.At)*time.Millisecond)
+		}
 	}
 	slices.SortFunc(rows, func(a, b *performanceRow) int {
 		return cmp.Or(cmp.Compare(b.votes[0], a.votes[0]), cmp.Compare(b.unique, a.unique), cmp.Compare(a.name, b.name))
@@ -317,9 +326,11 @@ func (p *performance) report(feeds []source) string {
 	var alerts, unique, fast, soon int
 	var votes [len(voteLabels)]int
 	var outcomes [len(rejectionLabels)]int64
+	var waits []time.Duration
 	for _, r := range rows {
 		unique += r.unique
 		alerts += len(r.lags)
+		waits = append(waits, r.waits...)
 		for _, lag := range r.lags {
 			switch {
 			case lag <= 30*time.Second:
@@ -340,6 +351,10 @@ func (p *performance) report(feeds []source) string {
 	if alerts > 0 {
 		fmt.Fprintf(&b, "Jeda sejak diposting: ≤30 dtk %d · ≤3 mnt %d · lebih lama %d\n", fast, soon, alerts-fast-soon)
 		fmt.Fprintf(&b, "Penilaian: berhasil %d · habis %d · palsu %d · promo %d\n", votes[0], votes[1], votes[2], votes[3])
+		if len(waits) > 0 {
+			slices.Sort(waits)
+			fmt.Fprintf(&b, "Dinilai median %s setelah alert masuk\n", span(waits[len(waits)/2]))
+		}
 	}
 	// Outcomes count every scan of a post, so only their relative size means anything.
 	fmt.Fprintf(&b, "Disaring per pemindaian: iklan %s · habis %s · minta %s\n", thousands(outcomes[2]), thousands(outcomes[3]), thousands(outcomes[4]))

@@ -50,6 +50,16 @@ type checkInfo struct {
 	timeout bool
 }
 
+// full reports that Weir had no X capacity to spare. Free accounts are served
+// last, so this is routine at busy hours and nothing here is broken.
+func (c checkInfo) full() bool {
+	switch c.reason {
+	case "free_capacity", "source_capacity", "free_account_share", "heavy_account":
+		return true
+	}
+	return false
+}
+
 type sourceStatus struct {
 	Name      string    `json:"name"`
 	State     string    `json:"state"` // menyambung, ok, gagal, jeda kuota, berhenti
@@ -119,7 +129,9 @@ func (b *statusBoard) set(name, state string, check checkInfo) {
 	case "ok":
 		s.LastOK = now
 	case "gagal":
-		s.Failures++
+		if !check.full() {
+			s.Failures++
+		}
 	}
 }
 

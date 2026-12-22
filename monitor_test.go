@@ -26,7 +26,7 @@ func TestMonitorRecoveryAndDuplicateDelivery(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
 				return 400, ""
 			}
-			if msg.Protect {
+			if msg.Reply != nil {
 				alerts++
 			} else {
 				notices++
@@ -175,7 +175,7 @@ func TestWeirRefusalRetriesWhenCapacityReturns(t *testing.T) {
 		feed := source{name: "X (Weir Free)", interval: weirInterval, pollDelay: func() time.Duration { return 12 * time.Minute }}
 		feed.run = func(context.Context, func(post)) error {
 			checks = append(checks, time.Since(start))
-			if len(checks) == 3 {
+			if len(checks) == 9 {
 				cancel()
 				return ctx.Err()
 			}
@@ -183,11 +183,14 @@ func TestWeirRefusalRetriesWhenCapacityReturns(t *testing.T) {
 		}
 		tg := &telegram{logOnly: true, board: newStatusBoard([]source{feed})}
 		monitor(ctx, feed, tg, nil)
-		if len(checks) != 3 || checks[1] != 37*time.Second || checks[2] != 74*time.Second {
-			t.Fatalf("free refusal was not retried when capacity returned: %v", checks)
+		for i, at := range checks {
+			if at != time.Duration(i)*37*time.Second {
+				t.Fatalf("free refusal was not retried when capacity returned: %v", checks)
+			}
 		}
-		if detail := connectionInfo(feed, tg.board.view().sources[0]); !strings.Contains(detail, "free_capacity") {
-			t.Fatalf("refusal reason hidden: %s", detail)
+		s := tg.board.view().sources[0]
+		if detail := connectionInfo(feed, s); !strings.Contains(detail, "kapasitas gratis Weir sedang penuh") || s.Failures != 0 {
+			t.Fatalf("a full window looked like a broken route: %s, %d failures", detail, s.Failures)
 		}
 	})
 }
@@ -216,26 +219,37 @@ func TestHeartbeatWaitsAndPausesWhileDown(t *testing.T) {
 	})
 }
 
-func TestMonitorTemporaryForbidden(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		start := time.Now()
-		n := 0
-		feed := source{name: "Mastodon", interval: time.Minute, run: func(context.Context, func(post)) error {
-			n++
-			switch n {
-			case 1:
-				return &httpFailure{status: 403}
-			case 3:
-				cancel()
+func TestMonitorRefusedAccess(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		keyed  bool
+		stops  bool
+	}{{403, true, false}, {402, false, false}, {402, true, true}} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			start := time.Now()
+			n := 0
+			feed := source{name: "Mastodon", interval: time.Minute, keyed: tc.keyed, run: func(context.Context, func(post)) error {
+				n++
+				switch n {
+				case 1:
+					return &httpFailure{status: tc.status}
+				case 3:
+					cancel()
+				}
+				return nil
+			}}
+			tg := &telegram{logOnly: true, board: newStatusBoard([]source{feed})}
+			monitor(ctx, feed, tg, nil)
+			state := tg.board.view().sources[0].State
+			if tc.stops {
+				if n != 1 || state != "berhenti" {
+					t.Errorf("HTTP %d kept a keyed route polling: %d checks, %s", tc.status, n, state)
+				}
+			} else if n != 3 || time.Since(start) != 16*time.Minute || state != "ok" {
+				t.Errorf("HTTP %d, keyed %v: did not recover after cooldown: %d checks, %v", tc.status, tc.keyed, n, time.Since(start))
 			}
-			return nil
-		}}
-		tg := &telegram{logOnly: true, board: newStatusBoard([]source{feed})}
-		monitor(ctx, feed, tg, nil)
-		if n != 3 || time.Since(start) != 16*time.Minute || tg.board.view().sources[0].State != "ok" {
-			t.Fatalf("did not recover after cooldown: %d checks, %v", n, time.Since(start))
-		}
-	})
+		})
+	}
 }

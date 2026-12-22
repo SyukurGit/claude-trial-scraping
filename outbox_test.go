@@ -123,10 +123,10 @@ func TestNotification(t *testing.T) {
 	p.links = []string{link + "?s=duet&e=web_menu#fragment"}
 	m := notification(*requireSignal(t, p), p.at.Add(1234*time.Millisecond))
 	want := [][]button{{{Text: "Buka pass", URL: link}}, {{Text: "Buka postingan asli", URL: p.url}}, feedbackButtons}
-	if !reflect.DeepEqual(m.Reply.Rows, want) || m.Silent || !m.Protect || m.Preview == nil || !m.Preview.Disabled {
+	if !reflect.DeepEqual(m.Reply.Rows, want) || m.Silent || m.Protect || m.Preview == nil || !m.Preview.Disabled {
 		t.Fatalf("unsafe buttons or message options: %+v", m)
 	}
-	if !strings.Contains(m.Text, "NS6KRleuZQ") || strings.Contains(m.Text, "<untrusted>") {
+	if !strings.Contains(m.Text, "\n"+link+"\n") || strings.Contains(m.Text, "<untrusted>") {
 		t.Errorf("unexpected notification text: %q", m.Text)
 	}
 	p.links = append(p.links, "https://claude.ai/referral/aB0-cD_e1Q")
@@ -134,7 +134,7 @@ func TestNotification(t *testing.T) {
 		p.links = append(p.links, fmt.Sprintf("https://claude.ai/referral/NS6KRleu%dQ", i))
 	}
 	m = notification(*requireSignal(t, p), p.at)
-	if len(m.Reply.Rows) != 7 || m.Reply.Rows[5][0].URL != p.url || !strings.Contains(m.Text, "NS6KRleu4Q") {
+	if len(m.Reply.Rows) != 7 || m.Reply.Rows[5][0].URL != p.url || !strings.Contains(m.Text, "https://claude.ai/referral/NS6KRleu4Q") {
 		t.Fatalf("expected five passes, the original and every code: %+v", m)
 	}
 	for i, row := range m.Reply.Rows[:5] {

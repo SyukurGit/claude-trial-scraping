@@ -10,6 +10,12 @@ import (
 	"time"
 )
 
+// vote returns only the reply to a rating.
+func vote(p *performance, id int64, choice string) string {
+	reply, _ := p.feedback(id, choice)
+	return reply
+}
+
 func TestPerformanceReport(t *testing.T) {
 	p, err := loadPerformance("")
 	if err != nil {
@@ -54,14 +60,14 @@ func TestPerformanceFeedbackRestart(t *testing.T) {
 	if err := p.save(); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(p.feedback(0, "ok"), "tidak valid") || !strings.Contains(p.feedback(43, "ok"), "tidak ditemukan") || !strings.Contains(p.feedback(42, "other"), "tidak valid") {
+	if !strings.Contains(vote(p, 0, "ok"), "tidak valid") || !strings.Contains(vote(p, 43, "ok"), "tidak ditemukan") || !strings.Contains(vote(p, 42, "other"), "tidak valid") {
 		t.Fatal("invalid vote or unrelated message accepted")
 	}
 	p.feedback(42, "palsu")
 	p.feedback(42, "promo")
 	p.feedback(42, "habis")
 	p.feedback(42, "ok")
-	if !strings.Contains(p.feedback(42, "ok"), "sudah") {
+	if !strings.Contains(vote(p, 42, "ok"), "sudah") {
 		t.Fatal("replayed vote was not recognized")
 	}
 	data, err := os.ReadFile(path)
@@ -77,7 +83,7 @@ func TestPerformanceFeedbackRestart(t *testing.T) {
 		t.Fatal(text)
 	}
 	restored.path = filepath.Join(path, "invalid.json")
-	if !strings.Contains(restored.feedback(42, "promo"), "Gagal") || restored.report(nil) != text {
+	if !strings.Contains(vote(restored, 42, "promo"), "Gagal") || restored.report(nil) != text {
 		t.Fatal("failed save should not change the vote")
 	}
 }
@@ -104,7 +110,7 @@ func TestPerformanceWindow(t *testing.T) {
 			t.Fatal("repeated posts or codes counted twice across buckets")
 		}
 		time.Sleep(6 * 24 * time.Hour)
-		if !strings.Contains(p.feedback(1, "ok"), "lewat") {
+		if !strings.Contains(vote(p, 1, "ok"), "lewat") {
 			t.Fatal("expired message still accepted feedback")
 		}
 		if rows := p.ranking(nil); len(rows) != 1 || rows[0].name != "live" || rows[0].unique != 1 || rows[0].Outcomes[5] != 10000 {
@@ -113,6 +119,27 @@ func TestPerformanceWindow(t *testing.T) {
 		time.Sleep(24 * time.Hour)
 		if len(p.ranking(nil)) != 0 || len(p.Hours) != 0 || len(p.Alerts) != 0 {
 			t.Fatal("expired analytics retained")
+		}
+	})
+}
+
+func TestPerformanceRatingDelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, err := loadPerformance("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for id := range int64(3) {
+			p.delivered("A", []string{digest(strconv.FormatInt(id, 10))}, 0, id+1)
+		}
+		time.Sleep(40 * time.Second)
+		p.feedback(1, "habis")
+		time.Sleep(50 * time.Second)
+		p.feedback(2, "habis")
+		time.Sleep(time.Hour)
+		p.feedback(1, "ok") // A corrected rating keeps the time of the first.
+		if text := p.report(nil); !strings.Contains(text, "Dinilai median 1 mnt 30 dtk") {
+			t.Fatal(text)
 		}
 	})
 }

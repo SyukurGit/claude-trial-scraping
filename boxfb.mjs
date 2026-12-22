@@ -43,7 +43,7 @@ function story(node, group) {
   const links = new Set();
   const visit = (o, key) => {
     if (typeof o === "string") {
-      if (/^https:\/\/\S*claude\.ai/i.test(o)) links.add(o);
+      if (/^https:\/\/\S*claude\.ai\S*referral/i.test(o)) links.add(o);
       return;
     }
     if (!o || typeof o !== "object" || key === "feedback" || o.__typename === "Comment") return;
@@ -58,7 +58,11 @@ function story(node, group) {
   };
   visit(node, "");
   url ||= `https://www.facebook.com/groups/${group}/posts/${node.post_id}/`;
-  return { url, at, text: texts.join("\n").slice(0, 3000), links: [...links].slice(0, 20) };
+  // Long output loses its middle in the shell. Without a link, only text that
+  // may hold a written-out link or a labelled code is worth sending.
+  let text = texts.join("\n").slice(0, 3000);
+  if (!links.size && !/referral|pass|invite|邀请码|招待コード|[\u200b-\u200d\u2060\ufeff]/i.test(text)) text = "";
+  return { url, at, text, links: [...links].slice(0, 20) };
 }
 
 function stories(o, add) {

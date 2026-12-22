@@ -55,9 +55,10 @@ type telegramUpdate struct {
 		From    struct{ ID int64 }
 		Data    string
 		Message *struct {
-			ID   int64 `json:"message_id"`
-			Chat telegramChat
-			Text string
+			ID    int64 `json:"message_id"`
+			Chat  telegramChat
+			Text  string
+			Reply markup `json:"reply_markup"`
 		}
 	} `json:"callback_query"`
 }

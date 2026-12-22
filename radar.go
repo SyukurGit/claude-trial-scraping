@@ -13,11 +13,7 @@ import (
 )
 
 const (
-	staleAge = 30 * time.Minute
-	// Google Alerts lists entries late. One first seen after start stays
-	// alertable while its own timestamp is younger than this.
-	indexAge = 6 * time.Hour
-
+	staleAge       = 30 * time.Minute
 	maxSafeInteger = 1<<53 - 1
 )
 
@@ -29,7 +25,6 @@ var (
 type post struct {
 	source, url, text string
 	at                time.Time
-	arrived           time.Time // First sight in a late index feed; zero elsewhere.
 	links             []string
 	feedHost          string // Only configured RSS/Atom hosts, never taken from a post.
 }
@@ -38,6 +33,7 @@ type source struct {
 	name      string
 	interval  time.Duration        // Zero for a continuous stream.
 	pollDelay func() time.Duration // Weir adjusts the next poll to the remaining free grant.
+	keyed     bool                 // Reads through an account or key, so a refusal may be permanent.
 	run       func(context.Context, func(post)) error
 	hook      http.HandlerFunc           // Receives pushed matches on the status server.
 	quota     func() (used, limit int64) // Daily payload bytes; only the live stream has one.
@@ -46,7 +42,7 @@ type source struct {
 type item struct {
 	route       string // Exact feed, distinct from the platform shown on the alert.
 	source, url string
-	at, arrived time.Time
+	at          time.Time
 	keys, codes []string
 }
 
@@ -89,15 +85,6 @@ func parseTime(s string) time.Time {
 		return t
 	}
 	return time.Time{}
-}
-
-// windowStart opens the staleAge window: the post time, or the first sight
-// of an entry that a late index listed after the radar started.
-func windowStart(at, arrived time.Time) time.Time {
-	if arrived.After(at) {
-		return arrived
-	}
-	return at
 }
 
 func wait(ctx context.Context, d time.Duration) bool {

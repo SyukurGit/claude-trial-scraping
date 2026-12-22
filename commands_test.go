@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"path"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -61,6 +62,52 @@ func TestCommandsAnswerOnlyPairedChat(t *testing.T) {
 	// The owner sees the private source names the public status page hides.
 	if detail := tg.mediaText(feeds, "RSS/Atom"); !strings.Contains(detail, "RSS/Atom feeds.example.org") {
 		t.Fatal(detail)
+	}
+}
+
+func TestVoteTicksItsButton(t *testing.T) {
+	var edits [][][]button
+	useTestTransport(t, func(req *http.Request) (int, string) {
+		if path.Base(req.URL.Path) == "editMessageReplyMarkup" {
+			var edit struct {
+				ID    int64  `json:"message_id"`
+				Reply markup `json:"reply_markup"`
+			}
+			if err := json.NewDecoder(req.Body).Decode(&edit); err != nil || edit.ID != 7 {
+				t.Errorf("edited message %d: %v", edit.ID, err)
+			}
+			edits = append(edits, edit.Reply.Rows)
+		}
+		return 200, `{"ok":true,"result":true}`
+	})
+	perf, err := loadPerformance("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	perf.delivered("A", []string{digest("one")}, time.Second, 7)
+	tg := &telegram{endpoint: "https://api.telegram.org/bot42:test/", chat: 23, perf: perf}
+	pass := []button{{Text: "Buka pass", URL: "https://claude.ai/referral/NS6KRleuZQ"}}
+	shown := [][]button{pass, feedbackButtons}
+	for _, choice := range []string{"habis", "habis", "ok"} {
+		reply, err := json.Marshal(markup{Rows: shown})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var tap telegramUpdate
+		if err := json.Unmarshal([]byte(`{"callback_query":{"id":"a","from":{"id":23},"data":"vote:`+choice+`","message":{"message_id":7,"chat":{"id":23,"type":"private"},"reply_markup":`+string(reply)+`}}}`), &tap); err != nil {
+			t.Fatal(err)
+		}
+		tg.handle(t.Context(), &tap, nil)
+		if len(edits) > 0 {
+			shown = edits[len(edits)-1]
+		}
+	}
+	row := func(ok, gone string) []button {
+		return []button{{Text: ok, Data: "vote:ok"}, {Text: gone, Data: "vote:habis"}, {Text: "Palsu", Data: "vote:palsu"}, {Text: "Promo", Data: "vote:promo"}}
+	}
+	want := [][][]button{{pass, row("Berhasil", "✓ Habis")}, {pass, row("✓ Berhasil", "Habis")}}
+	if !reflect.DeepEqual(edits, want) {
+		t.Fatalf("a rating must tick only its own button and keep the pass: %+v", edits)
 	}
 }
 

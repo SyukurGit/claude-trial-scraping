@@ -60,7 +60,7 @@ Dilewati:
 • kode yang sudah dikirim dalam 24 jam terakhir
 • kode berformat tidak lazim, yang hanya muncul di /janggal
 
-Google Alerts memuat postingan sekitar 30 menit terlambat. Khusus jalur ini, 30 menit dihitung sejak entri pertama terlihat, selama entrinya berumur di bawah 6 jam.
+Paling cepat: ketuk link di teks alert. Tombol Buka pass biasanya meminta konfirmasi dulu.
 
 Radar tidak membuka link dan tidak mengklaim pass, jadi pass di alert bisa saja sudah terpakai. Teks di dalam gambar tidak dibaca.
 
@@ -74,7 +74,7 @@ type mediaGuide struct{ name, about, route, enable string }
 // redirect old buttons to another platform.
 var sourceGuide = []mediaGuide{
 	{"X", `Yahoo JP: pos berbahasa Jepang yang menautkan claude.ai/referral, biasanya terbaca di bawah 20 detik.
-Weir: semua bahasa, maksimal 5 hasil per cek. Jadwalnya mengikuti sisa kredit gratis, dan pos di atas 1 menit dilewati.
+Weir: semua bahasa, maksimal 5 hasil per cek. Jadwalnya mengikuti sisa kredit gratis, dan pos di atas 1 menit dilewati. Di jam ramai kapasitas gratisnya habis dalam belasan detik tiap 15 menit, jadi radar mencari tepat saat kapasitas dibuka lagi.
 Akun dengan lebih dari 3 pos referral dalam 24 jam disaring.`, weirName, "RADAR_WEIR_KEY (izin read:x)"},
 	{"Reddit", "Redlisten: semua pos dan komentar publik yang memuat claude.ai/referral. Pos masuk dalam hitungan detik, komentar sekitar 40 detik. Komentar di thread guest pass mingguan r/claude bisa telat 3–18 menit.", redlistenName, "RADAR_REDLISTEN_SECRET"},
 	{"Threads", "Pencarian threads.com tanpa login, bergiliran “claude guest pass”, “claude referral” dan “claude invite”. Tiap cek berisi 20–30 pos campuran teratas dan terbaru. Meta kadang membatasi akses, lalu radar mencoba lagi sendiri.", "Threads (web)", ""},
@@ -85,7 +85,7 @@ Akun dengan lebih dari 3 pos referral dalam 24 jam disaring.`, weirName, "RADAR_
 	{"V2EX", "Topik terbaru, ditambah balasan di utas yang membahas guest pass.", "", ""},
 	{"Hacker News", "Pencarian Algolia di judul, isi dan komentar, ditambah balasan di utas yang membahas guest pass.", "", ""},
 	{"RSS/Atom", "Feed V2EX Claude dan topik terbaru NodeLoc. Feed lain bisa ditambah lewat RADAR_FEEDS.", "", ""},
-	{"Google Alerts", "Cuplikan postingan publik yang diindeks Google, biasanya telat 30 menit atau lebih. Lebih berguna untuk menemukan komunitas baru di /komunitas daripada mengejar pass.", "Google Alerts", "RADAR_*_RSS"},
+	{"Google Alerts", "Cuplikan postingan publik yang diindeks Google, biasanya telat 30 menit atau lebih sehingga jarang menjadi alert. Gunanya menemukan komunitas baru di /komunitas.", "Google Alerts", "RADAR_*_RSS"},
 }
 
 // Google Alerts routes carry a platform name too, but share one guide entry.
@@ -170,11 +170,15 @@ func (t *telegram) handle(ctx context.Context, u *telegramUpdate, feeds []source
 		}
 		answer := map[string]string{"callback_query_id": cb.ID}
 		vote, voting := strings.CutPrefix(cb.Data, "vote:")
+		var saved bool
 		if voting {
-			answer["text"] = t.perf.feedback(cb.Message.ID, vote)
+			answer["text"], saved = t.perf.feedback(cb.Message.ID, vote)
 		}
 		var done bool
 		t.call(ctx, "answerCallbackQuery", answer, &done)
+		if saved {
+			t.markVote(ctx, cb.Message.ID, cb.Message.Reply, cb.Data)
+		}
 		if voting {
 			return // Never replace a pass or its buttons with a menu.
 		}
@@ -236,6 +240,29 @@ func (t *telegram) handle(ctx context.Context, u *telegramUpdate, feeds []source
 	}
 	if err != nil && ctx.Err() == nil {
 		log.Printf("Telegram balasan menu: %v", err)
+	}
+}
+
+// markVote ticks the chosen button, so a rated alert keeps showing its rating.
+func (t *telegram) markVote(ctx context.Context, messageID int64, reply markup, choice string) {
+	if len(reply.Rows) == 0 {
+		return // Telegram leaves the buttons out of very old messages.
+	}
+	votes := slices.Clone(feedbackButtons)
+	for i := range votes {
+		if votes[i].Data == choice {
+			votes[i].Text = "✓ " + votes[i].Text
+		}
+	}
+	reply.Rows[len(reply.Rows)-1] = votes
+	edit := struct {
+		ChatID int64  `json:"chat_id"`
+		ID     int64  `json:"message_id"`
+		Reply  markup `json:"reply_markup"`
+	}{t.chat, messageID, reply}
+	var edited struct{}
+	if err := t.call(ctx, "editMessageReplyMarkup", edit, &edited); err != nil && ctx.Err() == nil {
+		log.Printf("Telegram tanda penilaian: %v", err)
 	}
 }
 
@@ -320,7 +347,7 @@ func (t *telegram) statusText(ctx context.Context, feeds []source) string {
 		}
 	}
 	if trouble.Len() > 0 {
-		b.WriteString("\n\nPerlu dicek:")
+		b.WriteString("\n\nSedang terganggu:")
 		b.WriteString(trouble.String())
 	}
 	return b.String()
@@ -409,6 +436,8 @@ func connectionInfo(f source, s sourceStatus) string {
 			reason = "cek kuota Weir gagal"
 		}
 		switch {
+		case s.check.full():
+			reason = "kapasitas gratis Weir sedang penuh"
 		case s.check.timeout:
 			reason += " (timeout)"
 		case s.check.code != 0:

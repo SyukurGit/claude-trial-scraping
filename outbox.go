@@ -17,11 +17,10 @@ type queuedAlert struct {
 	Keys, Codes        []string
 	RetryAt            time.Time `json:"retry_at,omitzero"`
 	Attempts           int       `json:"attempts,omitempty"`
-	Arrived            time.Time `json:"arrived,omitzero"` // First sight of a late index entry.
 }
 
 func (q *queuedAlert) signal() item {
-	return item{route: q.Route, source: q.Source, url: q.URL, at: q.At, arrived: q.Arrived, keys: q.Keys, codes: q.Codes}
+	return item{route: q.Route, source: q.Source, url: q.URL, at: q.At, keys: q.Keys, codes: q.Codes}
 }
 
 func (t *telegram) enqueue(it item) error {
@@ -39,7 +38,7 @@ func (t *telegram) enqueue(it item) error {
 	if fresh != nil {
 		fresh = unseen(*fresh, t.reserved)
 	}
-	if fresh == nil || now.Sub(windowStart(it.at, it.arrived)) >= staleAge {
+	if fresh == nil || now.Sub(it.at) >= staleAge {
 		return nil
 	}
 	if t.logOnly {
@@ -55,7 +54,7 @@ func (t *telegram) enqueue(it item) error {
 	for _, key := range fresh.keys {
 		t.reserved[key] = 1
 	}
-	t.pending = append(t.pending, &queuedAlert{Route: it.route, Source: it.source, URL: it.url, At: it.at, Arrived: it.arrived, Keys: fresh.keys, Codes: fresh.codes})
+	t.pending = append(t.pending, &queuedAlert{Route: it.route, Source: it.source, URL: it.url, At: it.at, Keys: fresh.keys, Codes: fresh.codes})
 	return t.save()
 }
 
@@ -90,7 +89,7 @@ func (t *telegram) next(now time.Time) (*queuedAlert, time.Time, error) {
 	before := len(t.pending)
 	for i := 0; i < len(t.pending); {
 		q := t.pending[i]
-		expires := windowStart(q.At, q.Arrived).Add(staleAge)
+		expires := q.At.Add(staleAge)
 		if !now.Before(expires) {
 			t.remove(i)
 			t.board.drop()
@@ -235,10 +234,7 @@ func (t *telegram) deliver(ctx context.Context, input <-chan item) error {
 
 func notification(it item, now time.Time) message {
 	elapsed, unit := max(now.Sub(it.at), 0)/time.Second, "dtk"
-	switch {
-	case elapsed >= 2*3600: // A Google Alerts entry can be hours old.
-		elapsed, unit = elapsed/3600, "jam"
-	case elapsed >= 120:
+	if elapsed >= 120 {
 		elapsed, unit = elapsed/60, "mnt"
 	}
 	source := it.source
@@ -246,18 +242,23 @@ func notification(it item, now time.Time) message {
 		source += " · Google Alerts"
 	}
 	// Rebuild from the validated code, never from the raw referral URL.
-	n := min(5, len(it.codes))
+	links := make([]string, len(it.codes))
+	for i, code := range it.codes {
+		links[i] = "https://claude.ai/referral/" + code
+	}
+	n := min(5, len(links))
 	rows := make([][]button, 0, n+2)
-	for i, code := range it.codes[:n] {
+	for i, link := range links[:n] {
 		label := "Buka pass"
 		if n > 1 {
 			label = fmt.Sprintf("Buka pass %d", i+1)
 		}
-		rows = append(rows, []button{{Text: label, URL: "https://claude.ai/referral/" + code}})
+		rows = append(rows, []button{{Text: label, URL: link}})
 	}
 	rows = append(rows, []button{{Text: "Buka postingan asli", URL: it.url}}, feedbackButtons)
+	// Telegram confirms before it opens a button, but not a link in the text.
 	return message{
-		Text:  fmt.Sprintf("🎟 Guest pass Claude · %s · %d %s lalu\nKode: %s\nBelum dicek, bisa jadi sudah terpakai.", source, elapsed, unit, strings.Join(it.codes, ", ")),
-		Reply: &markup{Rows: rows}, Preview: &preview{Disabled: true}, Protect: true,
+		Text:  fmt.Sprintf("🎟 Guest pass Claude · %s · %d %s lalu\n%s\nBelum dicek, bisa jadi sudah terpakai.", source, elapsed, unit, strings.Join(links, "\n")),
+		Reply: &markup{Rows: rows}, Preview: &preview{Disabled: true},
 	}
 }
