@@ -38,6 +38,13 @@ func sources(check bool) ([]source, error) {
 	if live.run != nil {
 		feeds = append(feeds, live)
 	}
+	// Matches are pushed, so a one-off check has nothing to poll.
+	if secret := env("RADAR_REDLISTEN_SECRET"); secret != "" && !check {
+		if env("RADAR_STATUS_ADDR") == "" {
+			return nil, errors.New("RADAR_REDLISTEN_SECRET membutuhkan RADAR_STATUS_ADDR untuk menerima webhook")
+		}
+		feeds = append(feeds, redlistenSource(secret))
+	}
 	// These scans stay independent so either can cover a dropped stream,
 	// a daily budget pause, or a late index entry missed by the other.
 	feeds = append(feeds, blueskySearch("Bluesky (domain)", "*&domain=claude.ai"), blueskySearch("Bluesky (teks)", "claude"))
@@ -247,7 +254,7 @@ func watch(ctx context.Context, feeds []source, tg *telegram) error {
 		go heartbeat(ctx, ping, tg.board)
 	}
 	if addr := env("RADAR_STATUS_ADDR"); addr != "" {
-		go serveStatus(ctx, addr, tg.board)
+		go serveStatus(ctx, addr, tg.board, feeds)
 	}
 	if tg.bot != "" {
 		var err error

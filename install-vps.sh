@@ -68,9 +68,10 @@ RADAR_TG_CHANNELS="linuxdo_tg nodeseekc xanllu nodeloc_news"
 RADAR_PING_URL=
 # Opsional: halaman status read-only (tanpa token, URL, atau isi post) untuk tunnel lokal, contoh 127.0.0.1:8091.
 RADAR_STATUS_ADDR=
-# Opsional: dua key Weir Free dari satu workspace (read:x dan read:reddit).
+# Opsional: key Weir Free untuk X (read:x).
 # RADAR_WEIR_KEY=
-# RADAR_WEIR_REDDIT_KEY=
+# Opsional: secret webhook Redlisten untuk Reddit. Butuh RADAR_STATUS_ADDR dan tunnel HTTPS ke /redlisten.
+# RADAR_REDLISTEN_SECRET=
 # Threads: hanya untuk penggunaan yang diizinkan Meta dengan pencarian publik disetujui.
 # Tanpa token, jalur Fediverse tetap berjalan. Reddit OAuth hanya untuk akses lama.
 # RADAR_THREADS_TOKEN=

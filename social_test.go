@@ -68,15 +68,9 @@ func TestSocialFreeWeirLimit(t *testing.T) {
 		{50 * time.Minute, 5},
 		{time.Hour, 0},
 	} {
-		if got, _ := freeWeirLimit(free, now.Add(tc.after), 1, false); got != tc.want {
+		if got, _ := freeWeirLimit(free, now.Add(tc.after)); got != tc.want {
 			t.Errorf("after %s: got %d, want %d", tc.after, got, tc.want)
 		}
-	}
-	if got, pace := freeWeirLimit(free, now, 1, true); got != 1 || pace != 30*time.Minute {
-		t.Fatalf("X must leave four credits for Reddit: %d, %s", got, pace)
-	}
-	if got, pace := freeWeirLimit(free, now, 3, true); got != 1 || pace != 15*time.Minute {
-		t.Fatalf("Reddit must leave two credits for X: %d, %s", got, pace)
 	}
 	for _, tc := range []struct {
 		name   string
@@ -94,13 +88,13 @@ func TestSocialFreeWeirLimit(t *testing.T) {
 	} {
 		u := free
 		tc.change(&u)
-		if got, _ := freeWeirLimit(u, now, 1, false); got != 0 {
+		if got, _ := freeWeirLimit(u, now); got != 0 {
 			t.Errorf("%s: expected no search, got limit %d", tc.name, got)
 		}
 	}
 	free.ReferralCredits.Remaining = 5000
 	free.Balance, free.Available = 5006, 5006
-	if got, _ := freeWeirLimit(free, now, 1, false); got != 1 {
+	if got, _ := freeWeirLimit(free, now); got != 1 {
 		t.Errorf("referral credits must not raise free grant limit, got %d", got)
 	}
 }
@@ -140,7 +134,7 @@ func TestSocialMastodonBoost(t *testing.T) {
 }
 
 func TestSocialSourcesConfiguration(t *testing.T) {
-	for _, key := range []string{"RADAR_WEIR_KEY", "RADAR_WEIR_REDDIT_KEY", "RADAR_THREADS_TOKEN", "RADAR_FB_PAGES", "RADAR_FB_TOKEN", "RADAR_REDDIT_ID", "RADAR_REDDIT_SECRET", "RADAR_REDDIT_USER"} {
+	for _, key := range []string{"RADAR_WEIR_KEY", "RADAR_THREADS_TOKEN", "RADAR_FB_PAGES", "RADAR_FB_TOKEN", "RADAR_REDDIT_ID", "RADAR_REDDIT_SECRET", "RADAR_REDDIT_USER"} {
 		t.Setenv(key, "")
 	}
 	if _, err := socialSources(); err != nil {

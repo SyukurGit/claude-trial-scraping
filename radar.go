@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/mail"
 	"os"
 	"path/filepath"
@@ -31,6 +32,7 @@ type source struct {
 	interval time.Duration // Zero for a continuous stream.
 	pollDelay func() time.Duration // Weir adjusts the next poll to the remaining free grant.
 	run      func(context.Context, func(post)) error
+	hook     http.HandlerFunc // Receives pushed matches on the status server.
 	quota    func() (used, limit int64) // Daily payload bytes; only the live stream has one.
 }
 

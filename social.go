@@ -21,7 +21,6 @@ import (
 
 const (
 	xQuery         = `(url:claude.ai/referral OR "claude.ai/referral" OR (Claude ("guest pass" OR "guest passes" OR "free week" OR "7 hari") ("I have" OR sharing OR FCFS OR bagi))) -filter:retweets`
-	redditQuery    = `url:claude.ai/referral OR "claude.ai/referral" OR (Claude AND ("guest pass" OR "guest passes" OR "free week" OR "7 hari gratis"))`
 	weirInterval   = 20 * time.Minute
 	weirXAge       = time.Minute // Passes on X are claimed before a later alert helps.
 	weirUsageURL   = "https://api.weirapp.io/v1/usage"
@@ -50,13 +49,8 @@ func socialSources() ([]source, error) {
 		{name: "V2EX", interval: 90 * time.Second, run: v2ex},
 		{name: "Hacker News", interval: 45 * time.Second, run: hackerNews},
 	}
-	xKey, redditKey := env("RADAR_WEIR_KEY"), env("RADAR_WEIR_REDDIT_KEY")
-	shared := xKey != "" && redditKey != ""
-	if xKey != "" {
-		feeds = append(feeds, weirSource("X", xKey, 1, shared, weirX()))
-	}
-	if redditKey != "" {
-		feeds = append(feeds, weirSource("Reddit", redditKey, 3, shared, weirReddit))
+	if key := env("RADAR_WEIR_KEY"); key != "" {
+		feeds = append(feeds, weirSource(key))
 	}
 	if token := env("RADAR_THREADS_TOKEN"); token != "" {
 		feeds = append(feeds, source{name: "Threads", interval: 50 * time.Second, run: threads(token)})
@@ -106,9 +100,9 @@ type weirUsage struct {
 	} `json:"referralCredits"`
 }
 
-// Both keys draw from the same workspace. Return the affordable page size
-// and the time one credit must cover for this source until the monthly reset.
-func freeWeirLimit(usage weirUsage, now time.Time, price int64, shared bool) (int, time.Duration) {
+// Return the affordable page size and the time one credit must cover until
+// the monthly reset.
+func freeWeirLimit(usage weirUsage, now time.Time) (int, time.Duration) {
 	// Paid packs may be debited first. Require an explicit active free tier and account for every credit.
 	grant, referral := usage.FreeGrant, usage.ReferralCredits.Remaining
 	if usage.Tier != "free" || usage.SpendingPaused == nil || *usage.SpendingPaused ||
@@ -121,20 +115,8 @@ func freeWeirLimit(usage weirUsage, now time.Time, price int64, shared bool) (in
 		return 0, 0
 	}
 	left := min(grant.Remaining, usage.Available)
-	if shared {
-		// Reserve the next X (2) and Reddit (4) searches before splitting
-		// the surplus. Even simultaneous usage reads cannot double-spend it.
-		if left >= 6 {
-			left = 1 + price + (left-6)/2
-		} else if price == 3 {
-			return 0, 0
-		}
-	}
-	if left < 1+price {
-		return 0, 0
-	}
 	futurePolls := int64((untilReset - 1) / weirInterval)
-	limit := min(5, max(1, (left-(1+price)*futurePolls-1)/price))
+	limit := min(5, max(1, left-2*futurePolls-1))
 	return int(limit), untilReset / time.Duration(left)
 }
 
@@ -228,15 +210,14 @@ func (h xHistory) publish(results []xResult, now time.Time, emit func(post)) {
 	}
 }
 
-type weirSearch func(context.Context, http.Header, time.Time, int, func(post)) (int, error)
-
-func weirSource(name, key string, price int64, shared bool, search weirSearch) source {
+func weirSource(key string) source {
+	search := weirX()
 	headers := http.Header{"Authorization": {"Bearer " + key}}
 	// The monitor owns the rolling cost. Telegram reads only the published delay.
 	average := 1.0
 	var delay atomic.Int64
 	delay.Store(int64(weirInterval))
-	feed := source{name: name + " (Weir Free)", interval: weirInterval}
+	feed := source{name: "X (Weir Free)", interval: weirInterval}
 	feed.pollDelay = func() time.Duration { return time.Duration(delay.Load()) }
 	feed.run = func(ctx context.Context, emit func(post)) error {
 		var usage struct {
@@ -246,7 +227,7 @@ func weirSource(name, key string, price int64, shared bool, search weirSearch) s
 			return fmt.Errorf("%w: %w", errWeirUsage, err)
 		}
 		now := time.Now().UTC()
-		limit, perCredit := freeWeirLimit(usage.Data, now, price, shared)
+		limit, perCredit := freeWeirLimit(usage.Data, now)
 		if limit == 0 {
 			return errors.New("pencarian dilewati: perlu akun Weir Free aktif dengan kuota gratis yang cukup")
 		}
@@ -256,16 +237,16 @@ func weirSource(name, key string, price int64, shared bool, search weirSearch) s
 		}
 		// A successful search costs one credit plus every returned result,
 		// even duplicates and posts later discarded by the referral filter.
-		average += (float64(1+int64(count)*price) - average) / 8
+		average += (float64(1+count) - average) / 8
 		next := time.Duration(float64(perCredit) * average)
 		next = (next + time.Minute - 1) / time.Minute * time.Minute
-		delay.Store(int64(max(10*time.Minute, next)))
+		delay.Store(int64(max(5*time.Minute, next)))
 		return nil
 	}
 	return feed
 }
 
-func weirX() weirSearch {
+func weirX() func(context.Context, http.Header, time.Time, int, func(post)) (int, error) {
 	history := make(xHistory)
 	params := struct {
 		Query   string `json:"query"`
@@ -292,48 +273,6 @@ func weirX() weirSearch {
 		}
 		return len(results.Data), nil
 	}
-}
-
-func weirReddit(ctx context.Context, headers http.Header, _ time.Time, limit int, emit func(post)) (int, error) {
-	params := struct {
-		Query string `json:"query"`
-		Sort  string `json:"sort"`
-		Time  string `json:"time"`
-		Limit int    `json:"limit"`
-	}{redditQuery, "new", "hour", limit}
-	var results struct {
-		Data []struct {
-			Permalink string `json:"permalink"`
-			CreatedAt string `json:"createdAt"`
-			Title     string `json:"title"`
-			SelfText  string `json:"selftext"`
-			Link      string `json:"urlOverriddenByDest"`
-			Crosspost string `json:"crosspostParent"`
-			Removed   string `json:"removedByCategory"`
-		} `json:"data"`
-	}
-	if err := postJSON(ctx, "https://api.weirapp.io/v1/reddit/search", headers, &params, &results); err != nil {
-		return 0, err
-	}
-	if results.Data == nil {
-		return 0, errors.New("hasil pencarian Reddit tidak sesuai")
-	}
-	for i := range results.Data {
-		entry := &results.Data[i]
-		if !strings.HasPrefix(entry.Permalink, "/r/") || entry.Crosspost != "" || entry.Removed != "" {
-			continue
-		}
-		at := parseTime(entry.CreatedAt)
-		if at.IsZero() {
-			continue
-		}
-		p := post{source: "Reddit", url: "https://www.reddit.com" + entry.Permalink, at: at, text: entry.Title + " " + entry.SelfText}
-		if entry.Link != "" {
-			p.links = []string{entry.Link}
-		}
-		emit(p)
-	}
-	return len(results.Data), nil
 }
 
 type yahooEntry struct {

@@ -63,43 +63,9 @@ func TestWeirDoesNotSearchPaidAccount(t *testing.T) {
 		}
 		return 200, `{"data":{"tier":"t1","spendingPaused":false,"available":50,"balance":50,"freeGrant":{"remaining":50,"resetsAt":"2099-01-01T00:00:00Z"}}}`
 	})
-	for _, feed := range []source{weirSource("X", "test", 1, true, weirX()), weirSource("Reddit", "test", 3, true, weirReddit)} {
-		if err := feed.run(t.Context(), nil); err == nil {
-			t.Fatalf("%s did not signal unavailable free access", feed.name)
-		}
+	if err := weirSource("test").run(t.Context(), nil); err == nil {
+		t.Fatal("X did not signal unavailable free access")
 	}
-}
-
-func TestWeirRedditReferralAndSharedBudget(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		now := time.Now().UTC()
-		const code = "NS6KRleuZQ"
-		useTestTransport(t, func(req *http.Request) (int, string) {
-			if req.Header.Get("Authorization") != "Bearer reddit-only" {
-				t.Fatal("wrong key")
-			}
-			if req.URL.Path == "/v1/usage" {
-				return 200, fmt.Sprintf(`{"data":{"tier":"free","spendingPaused":false,"balance":6,"available":6,"freeGrant":{"remaining":6,"resetsAt":%q}}}`, now.Add(time.Hour).Format(time.RFC3339))
-			}
-			var q struct {
-				Limit int
-				Sort, Time string
-			}
-			if req.URL.Path != "/v1/reddit/search" || json.NewDecoder(req.Body).Decode(&q) != nil || q.Sort != "new" || q.Time != "hour" || q.Limit != 1 {
-				t.Fatalf("wrong or over-budget search: %+v", q)
-			}
-			return 200, fmt.Sprintf(`{"data":[{"permalink":"/r/ClaudeAI/comments/xyz/","createdAt":%q,"urlOverriddenByDest":"https://claude.ai/referral/%s"}]}`, now.Format(time.RFC3339), code)
-		})
-		feed := weirSource("Reddit", "reddit-only", 3, true, weirReddit)
-		var got *item
-		err := feed.run(t.Context(), func(p post) { got = candidate(p, now) })
-		if err != nil || got == nil || got.url != "https://www.reddit.com/r/ClaudeAI/comments/xyz/" || len(got.codes) != 1 || got.codes[0] != code {
-			t.Fatalf("Reddit referral missing: %+v, %v", got, err)
-		}
-		if newStatusBoard([]source{feed}).interval(feed) <= 15*time.Minute {
-			t.Fatal("a charged Reddit result must slow polling compared with an empty search")
-		}
-	})
 }
 
 func TestMonitorRecoveryAndDuplicateDelivery(t *testing.T) {
@@ -166,7 +132,7 @@ func TestMonitorPartialWeirOutage(t *testing.T) {
 			}
 			return 503, `{"error":{"code":"internal_error","retryable":true}}`
 		})
-		feed := weirSource("X", "test", 1, false, weirX())
+		feed := weirSource("test")
 		healthy := source{name: "Threads", interval: time.Minute, run: func(context.Context, func(post)) error { return nil }}
 		tg := &telegram{endpoint: "https://api.telegram.org/bot42:test/", chat: 23}
 		if err := watch(ctx, []source{feed, healthy}, tg); err != nil {
@@ -191,7 +157,7 @@ func TestMonitorWeirHonorsRefusalAndAmbiguousSearch(t *testing.T) {
 		defer cancel()
 		start := time.Now()
 		attempts := 0
-		feed := source{name: "Reddit (Weir Free)", interval: weirInterval,
+		feed := source{name: "X (Weir Free)", interval: weirInterval,
 			pollDelay: func() time.Duration { return weirInterval },
 			run: func(context.Context, func(post)) error {
 				attempts++
@@ -213,42 +179,6 @@ func TestMonitorWeirHonorsRefusalAndAmbiguousSearch(t *testing.T) {
 		monitor(ctx, feed, tg, nil)
 		if time.Since(start) != 50*time.Minute {
 			t.Fatal("a timed-out search might still have spent credits")
-		}
-	})
-}
-
-func TestMonitorWeirReusesOnlyIdleRedditPace(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		reddit := source{name: "Reddit (Weir Free)"}
-		x := source{name: "X (Weir Free)", interval: weirInterval, pollDelay: func() time.Duration { return 12 * time.Minute }}
-		tg := &telegram{logOnly: true, board: newStatusBoard([]source{x, reddit})}
-		start := time.Now()
-		attempts := 0
-		x.run = func(context.Context, func(post)) error {
-			attempts++
-			switch attempts {
-			case 1:
-				tg.board.set(reddit.name, "gagal", checkInfo{code: 503})
-			case 2:
-				if time.Since(start) != 6*time.Minute {
-					t.Error("unused grant pace was not available after Reddit refusal")
-				}
-				return context.DeadlineExceeded
-			case 3:
-				if time.Since(start) != 18*time.Minute {
-					t.Error("search with unknown charge was retried early")
-				}
-				tg.board.set(reddit.name, "ok", checkInfo{})
-			default:
-				cancel()
-			}
-			return nil
-		}
-		monitor(ctx, x, tg, nil)
-		if time.Since(start) != 30*time.Minute {
-			t.Fatal("X did not return to shared pacing when Reddit recovered")
 		}
 	})
 }

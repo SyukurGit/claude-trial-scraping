@@ -23,7 +23,7 @@ const unhealthyAfter = 30 * time.Minute
 var publicSources = map[string]bool{
 	"Bluesky (live Zstd)": true, "Bluesky (domain)": true, "Bluesky (teks)": true,
 	"Mastodon": true, "V2EX": true, "Hacker News": true,
-	"X (Weir Free)": true, "X (Yahoo JP)": true, "Reddit (Weir Free)": true, "Threads": true, "Reddit": true,
+	"X (Weir Free)": true, "X (Yahoo JP)": true, redlistenName: true, "Threads": true, "Reddit": true,
 	"Threads (Fediverse)": true, "Threads (web)": true,
 	"V2EX (komentar)": true, "Hacker News (komentar)": true,
 }
@@ -210,18 +210,7 @@ func (b *statusBoard) drop() {
 
 func (b *statusBoard) interval(feed source) time.Duration {
 	if feed.pollDelay != nil {
-		delay := feed.pollDelay()
-		if feed.name == "X (Weir Free)" {
-			b.mu.Lock()
-			defer b.mu.Unlock()
-			// The grant is paced 50:50. Borrow Reddit's idle time only on
-			// confirmed uncharged refusals; never increase the page allowance.
-			r := b.sources["Reddit (Weir Free)"]
-			if r != nil && r.State == "gagal" && (r.check.code == 429 || r.check.code == 503) {
-				return max(5*time.Minute, delay/2)
-			}
-		}
-		return delay
+		return feed.pollDelay()
 	}
 	if feed.name == "Bluesky (domain)" || feed.name == "Bluesky (teks)" {
 		b.mu.Lock()
@@ -245,7 +234,11 @@ func (b *statusBoard) coverage() (online, outage bool) {
 // reach is coverage for a caller that holds b.mu.
 func (b *statusBoard) reach() (online, outage bool) {
 	outage = len(b.sources) > 0
-	for _, s := range b.sources {
+	for name, s := range b.sources {
+		// A pushed route stays "ok" between matches, so it proves nothing here.
+		if name == redlistenName {
+			continue
+		}
 		if s.State == "ok" {
 			return true, false
 		}
@@ -357,13 +350,20 @@ func validStatusAddr(addr string) error {
 	return nil
 }
 
-func serveStatus(ctx context.Context, addr string, b *statusBoard) {
+func serveStatus(ctx context.Context, addr string, b *statusBoard, feeds []source) {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		log.Printf("Status: %v", err)
 		return
 	}
-	srv := &http.Server{Handler: b, ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: time.Minute}
+	mux := http.NewServeMux()
+	mux.Handle("/", b)
+	for _, feed := range feeds {
+		if feed.hook != nil {
+			mux.HandleFunc("POST "+redlistenPath, feed.hook)
+		}
+	}
+	srv := &http.Server{Handler: mux, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: time.Minute}
 	defer context.AfterFunc(ctx, func() { srv.Close() })()
 	log.Printf("Status: http://%s", ln.Addr())
 	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
