@@ -64,6 +64,8 @@ Paling cepat: ketuk link di teks alert. Tombol Buka pass biasanya meminta konfir
 
 Radar tidak membuka link dan tidak mengklaim pass, jadi pass di alert bisa saja sudah terpakai. Teks di dalam gambar tidak dibaca.
 
+Syarat resmi: pass hanya untuk orang yang belum pernah langganan atau trial produk Claude, termasuk lewat Team dan Enterprise, satu kali per orang. Trial 7 hari butuh metode pembayaran dan berlanjut menjadi Pro berbayar kalau tidak dibatalkan.
+
 Tekan Berhasil, Habis, Palsu atau Promo di alert supaya /performa tahu jalur mana yang berguna.`
 
 // A guide entry covers every route of one platform. When route is not

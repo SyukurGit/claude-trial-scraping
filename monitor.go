@@ -74,7 +74,6 @@ func monitor(ctx context.Context, feed source, tg *telegram, queue chan<- item) 
 			tg.board.set(feed.name, "jeda kuota", checkInfo{retryAt: time.Now().Add(delay)})
 		default:
 			connected = false
-			log.Printf("%s: %v", feed.name, err)
 			code, retry := statusCode(err), retryDelay(err)
 			usage := errors.Is(err, errWeirUsage)
 			delay = max(delay, retry, backoff)
@@ -95,6 +94,7 @@ func monitor(ctx context.Context, feed source, tg *telegram, queue chan<- item) 
 			// try a new dictionary and region instead of stopping permanently.
 			if feed.interval > 0 && code >= 400 && code <= 404 {
 				if feed.keyed && code <= 402 {
+					log.Printf("%s: %v, berhenti", feed.name, err)
 					tg.board.set(feed.name, "berhenti", checkInfo{code: code, reason: failureReason(err)})
 					tg.status(ctx, fmt.Sprintf("Claude Radar: %s berhenti (%v). Periksa akses lalu restart radar.", feed.name, err))
 					return
@@ -103,6 +103,7 @@ func monitor(ctx context.Context, feed source, tg *telegram, queue chan<- item) 
 				// them, but don't require a manual restart after recovery.
 				delay = max(delay, 15*time.Minute)
 			}
+			log.Printf("%s: %v, coba lagi dalam %v", feed.name, err, delay.Round(time.Second))
 			tg.board.set(feed.name, "gagal", checkInfo{
 				code: code, reason: failureReason(err), retryAt: time.Now().Add(delay),
 				usage: usage, timeout: errors.Is(err, context.DeadlineExceeded),
