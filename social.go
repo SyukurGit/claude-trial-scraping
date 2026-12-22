@@ -43,7 +43,8 @@ func socialSources() ([]source, error) {
 	feeds := []source{
 		{name: "Mastodon", interval: time.Minute, run: mastodon},
 		{name: "Threads (Fediverse)", interval: time.Minute, run: threadsFederated},
-		{name: "Threads (web)", interval: 30 * time.Second, run: threadsWeb()},
+		// Meta answered 429 after about 1,400 searches in 12 hours at 30s.
+		{name: "Threads (web)", interval: 2 * time.Minute, run: threadsWeb()},
 		{name: "X (Yahoo JP)", interval: 15 * time.Second, run: yahooRealtime()},
 		{name: "V2EX", interval: 90 * time.Second, run: v2ex},
 		{name: "Hacker News", interval: 45 * time.Second, run: hackerNews},
