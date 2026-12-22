@@ -16,6 +16,9 @@ import (
 	"time"
 )
 
+// Logged-out pages expect a browser.
+const browserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
+
 // API tokens can occur in headers, query strings and even the request path.
 // Never follow redirects or log an upstream URL, headers or free-form body text.
 var client = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -59,8 +62,8 @@ func failureReason(err error) string {
 	return ""
 }
 
-// Weir names a refusal in error.details.reason (free_capacity,
-// reddit_refusing) or error.code. Accept only a short machine code.
+// Weir names a refusal in error.details.reason (free_capacity) or
+// error.code. Accept only a short machine code.
 var failureCode = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
 
 func responseError(res *http.Response) error {
@@ -107,7 +110,7 @@ func fetch(ctx context.Context, method, endpoint string, headers http.Header, bo
 		// During a provider outage the usage endpoint can take 30s to
 		// return its 503 and Retry-After. Never search without that check.
 		timeout = 35 * time.Second
-	case strings.HasSuffix(endpoint, "/v1/x/search"), strings.HasSuffix(endpoint, "/v1/reddit/search"):
+	case strings.HasSuffix(endpoint, "/v1/x/search"):
 		timeout = 30 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)

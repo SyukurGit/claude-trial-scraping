@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -37,11 +39,6 @@ func (t *telegram) enqueue(it item) error {
 	if fresh != nil {
 		fresh = unseen(*fresh, t.reserved)
 	}
-	duplicates := len(it.keys)
-	if fresh != nil {
-		duplicates -= len(fresh.keys)
-	}
-	t.perf.duplicate(it.route, duplicates)
 	if fresh == nil || now.Sub(windowStart(it.at, it.arrived)) >= staleAge {
 		return nil
 	}
@@ -62,11 +59,27 @@ func (t *telegram) enqueue(it item) error {
 	return t.save()
 }
 
+// Another source may have delivered part of this post while it was queued.
+func unseen(it item, seen map[string]int64) *item {
+	var keys, codes []string
+	for i, key := range it.keys {
+		if _, found := seen[key]; !found {
+			keys = append(keys, key)
+			codes = append(codes, it.codes[i])
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	it.keys, it.codes = keys, codes
+	return &it
+}
+
 func (t *telegram) remove(i int) {
 	for _, key := range t.pending[i].Keys {
 		delete(t.reserved, key)
 	}
-	t.pending = append(t.pending[:i], t.pending[i+1:]...)
+	t.pending = slices.Delete(t.pending, i, i+1)
 }
 
 // Do not sleep on a single item. Only Telegram's Retry-After applies to
@@ -90,7 +103,7 @@ func (t *telegram) next(now time.Time) (*queuedAlert, time.Time, error) {
 			due = t.blockedUntil
 		}
 		if !due.After(now) {
-			if best == nil || priority(q.Codes) < priority(best.Codes) {
+			if best == nil {
 				best = q
 			}
 			continue
@@ -108,7 +121,7 @@ func (t *telegram) next(now time.Time) (*queuedAlert, time.Time, error) {
 	return best, wake, nil
 }
 
-func (t *telegram) finish(q *queuedAlert, silent bool, messageID int64, err error) error {
+func (t *telegram) finish(q *queuedAlert, messageID int64, err error) error {
 	now := time.Now()
 	if err != nil {
 		log.Printf("Telegram: %v", err)
@@ -139,21 +152,18 @@ func (t *telegram) finish(q *queuedAlert, silent bool, messageID int64, err erro
 			t.seen[key] = now.UnixMilli()
 		}
 	}
-	for i, entry := range t.pending {
-		if entry == q {
-			t.remove(i)
-			break
-		}
+	if i := slices.Index(t.pending, q); i >= 0 {
+		t.remove(i)
 	}
 	if saveErr := t.save(); saveErr != nil {
 		return saveErr
 	}
 	if err == nil {
 		lag := max(now.Sub(q.At), 0)
-		t.board.alert(q.Route, priority(q.Codes), lag, silent)
-		t.perf.delivered(q.Route, q.Keys, len(q.Codes), lag, messageID)
+		t.board.alert(q.Route)
+		t.perf.delivered(q.Route, q.Keys, lag, messageID)
 		t.savePerformance()
-		fmt.Printf("%s: Telegram mengonfirmasi pesan %d ms setelah waktu sumber (senyap=%t).\n", q.Source, lag.Milliseconds(), silent)
+		log.Printf("%s: alert terkirim %d ms setelah waktu sumber.", q.Source, lag.Milliseconds())
 	}
 	return nil
 }
@@ -161,31 +171,7 @@ func (t *telegram) finish(q *queuedAlert, silent bool, messageID int64, err erro
 // This loop alone mutates on-disk state. Keep admitting and checkpointing
 // candidates while one request is in flight, up to a bounded backlog.
 func (t *telegram) deliver(ctx context.Context, input <-chan item) error {
-	// Older versions queued unusual codes, sometimes alongside a normal pass.
-	// Reclassify once on recovery without losing Retry-After or the good keys.
-	changed := false
-	for i := len(t.pending) - 1; i >= 0; i-- {
-		q := t.pending[i]
-		for j, code := range q.Codes {
-			if !usualCode(code) {
-				delete(t.reserved, q.Keys[j])
-				changed = true
-			}
-		}
-		it := q.signal()
-		if !t.review.separate(&it, time.Now()) {
-			t.pending = append(t.pending[:i], t.pending[i+1:]...)
-			continue
-		}
-		q.Keys, q.Codes = it.keys, it.codes
-	}
-	if changed {
-		if err := t.save(); err != nil {
-			return err
-		}
-	}
 	var sending *queuedAlert
-	var silent bool // Record the request actually acknowledged, not its age after transit.
 	type result struct {
 		id  int64
 		err error
@@ -195,7 +181,7 @@ func (t *telegram) deliver(ctx context.Context, input <-chan item) error {
 		if ctx.Err() != nil {
 			if sending != nil {
 				if ack := <-done; ack.err == nil {
-					return t.finish(sending, silent, ack.id, nil)
+					return t.finish(sending, ack.id, nil)
 				}
 			}
 			return nil
@@ -210,7 +196,6 @@ func (t *telegram) deliver(ctx context.Context, input <-chan item) error {
 			if q != nil {
 				sending = q
 				msg := notification(q.signal(), now)
-				silent = msg.Silent
 				// Finish a send already in flight on shutdown, or the restart would repeat it.
 				go func() {
 					id, err := t.send(context.WithoutCancel(ctx), msg)
@@ -239,11 +224,40 @@ func (t *telegram) deliver(ctx context.Context, input <-chan item) error {
 			if ack.err != nil && ctx.Err() != nil {
 				return nil
 			}
-			if err := t.finish(sending, silent, ack.id, ack.err); err != nil {
+			if err := t.finish(sending, ack.id, ack.err); err != nil {
 				return err
 			}
 			sending = nil
 		}
 	}
 	return nil
+}
+
+func notification(it item, now time.Time) message {
+	elapsed, unit := max(now.Sub(it.at), 0)/time.Second, "dtk"
+	switch {
+	case elapsed >= 2*3600: // A Google Alerts entry can be hours old.
+		elapsed, unit = elapsed/3600, "jam"
+	case elapsed >= 120:
+		elapsed, unit = elapsed/60, "mnt"
+	}
+	source := it.source
+	if strings.HasSuffix(it.route, alertSuffix) {
+		source += " · Google Alerts"
+	}
+	// Rebuild from the validated code, never from the raw referral URL.
+	n := min(5, len(it.codes))
+	rows := make([][]button, 0, n+2)
+	for i, code := range it.codes[:n] {
+		label := "Buka pass"
+		if n > 1 {
+			label = fmt.Sprintf("Buka pass %d", i+1)
+		}
+		rows = append(rows, []button{{Text: label, URL: "https://claude.ai/referral/" + code}})
+	}
+	rows = append(rows, []button{{Text: "Buka postingan asli", URL: it.url}}, feedbackButtons)
+	return message{
+		Text:  fmt.Sprintf("🎟 Guest pass Claude · %s · %d %s lalu\nKode: %s\nBelum dicek, bisa jadi sudah terpakai.", source, elapsed, unit, strings.Join(it.codes, ", ")),
+		Reply: &markup{Rows: rows}, Preview: &preview{Disabled: true}, Protect: true,
+	}
 }

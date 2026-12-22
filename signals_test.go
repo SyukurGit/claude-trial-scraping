@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"net/url"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -115,54 +114,55 @@ func TestSignalOriginalPostHosts(t *testing.T) {
 	}
 }
 
-func TestSignalTextOffersAndEdits(t *testing.T) {
+func TestSignalIgnoresOffersWithoutCode(t *testing.T) {
 	p := signalFixture()
-	for _, text := range []string{
-		"I have 3 Claude guest passes left, FCFS", "Punya 2 guest pass Claude, silakan DM",
-		"I have 3 Claude passes left", "Anyone need a Claude invite?", "Giving away my guest passes for Claude",
-		"Free week of Claude Pro", "DM me for free Claude access", "Ada yang mau akses Claude gratis?",
-		"Bagi Claude Pro 7 hari", "Sharing a 7-day trial for Claude", "Bagi 2 guest pass Claude, siapa cepat",
-		"Masih ada slot Claude gratis", "送Claude体验码", "Claude 招待リンク", "Claude 周卡，随意领取",
-		"I have 3 guest passes for Claude Pro https://t.co/abc",
+	for _, p.text = range []string{
+		"I have 3 Claude guest passes left, FCFS", "Bagi 2 guest pass Claude, siapa cepat",
+		"Free week of Claude Pro", "送Claude体验码", "I have 3 guest passes for Claude Pro https://t.co/abc",
 	} {
-		p.text = text
-		it := requireSignal(t, p)
-		if len(it.codes) != 0 || !slices.Equal(it.keys, []string{fmt.Sprintf("%x", sha256.Sum256([]byte(p.url)))}) {
-			t.Errorf("text offer should key on original URL alone: %+v", it)
+		if it, reason := classify(p, p.at); it != nil || reason != "pola" {
+			t.Errorf("offer without a code %q: %+v, %q", p.text, it, reason)
 		}
 	}
-	it := requireSignal(t, p)
-	m := notification(*it, p.at)
-	if !strings.Contains(m.Text, "Tawaran tanpa URL terdeteksi.") || !m.Silent || !reflect.DeepEqual(m.Reply.Rows, [][]button{{{Text: "Buka postingan asli", URL: p.url}}, feedbackButtons}) {
-		t.Fatalf("unexpected text-only message: %+v", m)
-	}
-	seen := map[string]int64{it.keys[0]: p.at.UnixMilli()}
+	// A later edit that adds the link still alerts.
 	p.links = []string{"https://claude.ai/referral/NS6KRleuZQ"}
-	if unseen(*it, seen) != nil || unseen(*requireSignal(t, p), seen) == nil {
-		t.Error("a duplicate offer must be silent, but a later edit with a link must alert")
+	requireSignal(t, p)
+}
+
+func TestSignalSpacedAndLabelledCodes(t *testing.T) {
+	p := signalFixture()
+	for _, p.text = range []string{
+		"https://claude [.] ai / referral / NS6KR leuZQ silakan", "clau\u200bde.ai/referral/NS6KRleuZQ",
+		"Claude (dot) ai／referral／NS6KRleuZQ", "Claude guest pass code: NS6KRleuZQ", "ClaudeAI guest pass code: NS6KRleuZQ",
+	} {
+		if it := requireSignal(t, p); !slices.Equal(it.codes, []string{"NS6KRleuZQ"}) {
+			t.Errorf("wrong code from %q: %+v", p.text, it)
+		}
+	}
+	for _, p.text = range []string{
+		"https://evil.test/claude [.] ai / referral / NS6KRleuZQ", "http://claude [.] ai / referral / NS6KRleuZQ",
+		"Vendo Claude guest pass code: NS6KRleuZQ", "Claude guest pass code: NS6KRleuZQevil", "Gym guest pass code: NS6KRleuZQ",
+	} {
+		if candidate(p, p.at) != nil {
+			t.Errorf("accepted %q", p.text)
+		}
 	}
 }
 
-func TestSignalNotAnOffer(t *testing.T) {
+func TestSignalLocalizedOffers(t *testing.T) {
 	p := signalFixture()
-	for _, text := range []string{
-		"Giving away my guest passes", "Anyone need an invite?", "I have Claude Pro access",
-		"Anyone got a spare Claude guest pass? Please share", "Ada yg punya Claude guest pass? Share dong",
-		"Looking for a free week of Claude Pro", "Can anyone DM me for Claude access?",
-		"求送Claude体验码", "Claude 招待リンクください",
-		"DM me for Claude access", "Ada yang mau akses Claude?",
-		"If you want Claude Code to run a structured review pass over its own diff, here's a code review skill",
-		"I have a Claude Conjectures question about verification and wet lab bench trial stuff",
-		"I have used Claude for 7 days", "Here is my first pass at a Claude plugin",
-		"Here is how Claude passes tests", "I have a new slot for the Claude workshop",
-		"Sharing my free trial of a design editor. It now integrates with Claude",
-		"I have 2 Claude guest passes, follow me to claim", "Promo Claude Pro, free week of Claude",
-	} {
-		p.text = text
-		if it := candidate(p, p.at); it != nil {
-			t.Errorf("accepted non-offer %q", text)
+	p.links = []string{"https://claude.ai/referral/NS6KRleuZQ"}
+	p.text = "Free week of Claude. I get $10 in usage credits. Auto-renews at $20/month."
+	requireSignal(t, p)
+	for _, p.text = range []string{p.text + " DM for price $5", "Claude Pro 판매합니다", "Claude đã hết", "Claude หมดแล้ว", "Claude davetiye arıyorum", "Cho mình xin pass Claude", "Claude 초대권 소진"} {
+		if candidate(p, p.at) != nil {
+			t.Errorf("request, sale or exhausted pass accepted: %s", p.text)
 		}
 	}
+}
+
+func TestSignalUnavailablePasses(t *testing.T) {
+	p := signalFixture()
 	for _, text := range []string{
 		"Jual Claude 7 hari", "All claimed!", "All 3 have been claimed.", "Already claimed", "All gone",
 		"No more passes left", "expired", "Sudah habis", "已发完 Claude 周卡", "PSA: akun ini scam, jangan transfer.",
@@ -223,10 +223,6 @@ func TestSignalStruckPasses(t *testing.T) {
 	if got := requireSignal(t, p); !slices.Equal(got.codes, []string{"NS6KRleuZQ"}) {
 		t.Fatalf("expected only the unstruck code: %+v", got)
 	}
-	p.text, p.links = "~~Free week of Claude Pro~~", nil
-	if candidate(p, p.at) != nil {
-		t.Fatal("accepted a struck offer")
-	}
 	// Outside Markdown, ~~ is decoration.
 	p = signalFixture()
 	p.text = "Claude 招待リンク~~ ~~https://claude.ai/referral/NS6KRleuZQ~~"
@@ -239,20 +235,18 @@ func TestSignalAgeBoundaries(t *testing.T) {
 	p := signalFixture()
 	p.text = "https://claude.ai/referral/aB0-cD_e12"
 	for _, tc := range []struct {
-		age    time.Duration
-		label  string
-		silent bool
+		age   time.Duration
+		label string
 	}{
-		{-30 * time.Second, "0 dtk", true}, {119999 * time.Millisecond, "119 dtk", true},
-		{2 * time.Minute, "2 mnt", true}, {3 * time.Minute, "3 mnt", true},
-		{181 * time.Second, "3 mnt", true}, {staleAge - time.Millisecond, "29 mnt", true},
+		{-30 * time.Second, "0 dtk"}, {119999 * time.Millisecond, "119 dtk"},
+		{2 * time.Minute, "2 mnt"}, {181 * time.Second, "3 mnt"}, {staleAge - time.Millisecond, "29 mnt"},
 	} {
 		now := p.at.Add(tc.age)
 		it := candidate(p, now)
 		if it == nil {
 			t.Fatalf("rejected post aged %v", tc.age)
 		}
-		if m := notification(*it, now); m.Silent != tc.silent || !strings.Contains(m.Text, tc.label+" lalu") {
+		if m := notification(*it, now); m.Silent || !strings.Contains(m.Text, tc.label+" lalu") {
 			t.Errorf("unexpected notification at %v: %+v", tc.age, m)
 		}
 	}
@@ -262,77 +256,5 @@ func TestSignalAgeBoundaries(t *testing.T) {
 		if candidate(p, now) != nil {
 			t.Errorf("accepted invalid time %v", at)
 		}
-	}
-}
-
-func TestSignalLateDirectPassKeepsNormalNotification(t *testing.T) {
-	p := signalFixture()
-	p.source, p.url = "X", "https://x.com/i/status/123"
-	for _, age := range []time.Duration{9 * time.Minute, 19 * time.Minute, 26 * time.Minute, staleAge - time.Nanosecond} {
-		now := p.at.Add(age)
-		for _, tc := range []struct {
-			text   string
-			silent bool
-		}{
-			{"https://claude.ai/referral/NS6KRleuZQ", false},
-			{"https://claude.ai/referral/12345678 https://claude.ai/referral/NS6KRleuZQ", false},
-			{"https://claude.ai/referral/12345678", true},
-			{"I have 3 Claude guest passes", true},
-		} {
-			p.text = tc.text
-			it := candidate(p, now)
-			if it == nil || notification(*it, now).Silent != tc.silent {
-				t.Errorf("wrong notification mode for %q at %v", tc.text, age)
-			}
-		}
-	}
-}
-
-func TestSignalMetadataNotification(t *testing.T) {
-	p := signalFixture()
-	p.source, p.url, p.text = "Bluesky", "https://bsky.app/profile/did:plc:abc/post/xyz", "Nih! <untrusted>"
-	const link = "https://claude.ai/referral/NS6KRleuZQ"
-	p.links = []string{link + "?s=duet&e=web_menu#fragment"}
-	m := notification(*requireSignal(t, p), p.at.Add(1234*time.Millisecond))
-	want := [][]button{{{Text: "Buka pass", URL: link}}, {{Text: "Buka postingan asli", URL: p.url}}, feedbackButtons}
-	if !reflect.DeepEqual(m.Reply.Rows, want) || m.Silent || !m.Protect || m.Preview == nil || !m.Preview.Disabled {
-		t.Fatalf("unsafe buttons or message options: %+v", m)
-	}
-	if !strings.Contains(m.Text, "NS6KRleuZQ") || strings.Contains(m.Text, "janggal") || strings.Contains(m.Text, "<untrusted>") {
-		t.Errorf("unexpected notification text: %q", m.Text)
-	}
-	p.links = append(p.links, "https://claude.ai/referral/aB0-cD_e12")
-	for i := range 5 {
-		p.links = append(p.links, fmt.Sprintf("https://claude.ai/referral/NS6KRleu%dQ", i))
-	}
-	m = notification(*requireSignal(t, p), p.at)
-	if len(m.Reply.Rows) != 7 || m.Reply.Rows[5][0].URL != p.url || !strings.Contains(m.Text, "format janggal: aB0-cD_e12; kemungkinan palsu") {
-		t.Fatalf("expected warning, five passes and original: %+v", m)
-	}
-	for i, row := range m.Reply.Rows[:5] {
-		if row[0].Text != fmt.Sprintf("Buka pass %d", i+1) || row[0].URL != strings.Split(p.links[i], "?")[0] {
-			t.Errorf("unexpected pass button %d: %+v", i+1, row)
-		}
-	}
-}
-
-func TestSignalUnseenMixed(t *testing.T) {
-	p := signalFixture()
-	const next = "https://claude.ai/referral/NS6KRleuZQ"
-	p.links = []string{"https://claude.ai/referral/aB0-cD_e12", next}
-	mixed := requireSignal(t, p)
-	seen := map[string]int64{mixed.keys[0]: p.at.UnixMilli()}
-	fresh := unseen(*mixed, seen)
-	p.links = []string{next}
-	if !reflect.DeepEqual(fresh, requireSignal(t, p)) {
-		t.Fatalf("expected only the second code and its key, got %+v", fresh)
-	}
-	want := [][]button{{{Text: "Buka pass", URL: next}}, {{Text: "Buka postingan asli", URL: p.url}}, feedbackButtons}
-	if m := notification(*fresh, p.at); !reflect.DeepEqual(m.Reply.Rows, want) {
-		t.Fatalf("unexpected new pass buttons: %+v", m.Reply.Rows)
-	}
-	seen[fresh.keys[0]] = p.at.Add(time.Minute).UnixMilli()
-	if unseen(*mixed, seen) != nil || seen[mixed.keys[0]] != p.at.UnixMilli() || len(mixed.keys) != 2 {
-		t.Error("duplicate redelivered, prior timestamp extended or original item mutated")
 	}
 }

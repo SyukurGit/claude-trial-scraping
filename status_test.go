@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -22,7 +23,7 @@ func TestStatusPageIsLoopbackOnlyAndRedacted(t *testing.T) {
 		return rec.Code, rec.Body.String()
 	}
 	b.set("Mastodon", "ok", checkInfo{})
-	b.alert("Mastodon", directPass, time.Second, false)
+	b.alert("Mastodon")
 	if code, body := get("/healthz"); code != http.StatusOK {
 		t.Fatalf("healthy radar reported %d %s", code, body)
 	}
@@ -59,4 +60,37 @@ func TestHealthDownOnlyWhenEveryRouteFails(t *testing.T) {
 			t.Fatalf("every route failing for the outage window reported %s", got)
 		}
 	})
+}
+
+func TestStatusBudgetAndFallback(t *testing.T) {
+	live := source{name: "Bluesky (live Zstd)"}
+	search := blueskySearch("Bluesky (domain)", "claude")
+	b := newStatusBoard([]source{live, search})
+	b.set(live.name, "jeda kuota", checkInfo{})
+	r := httptest.NewRecorder()
+	b.ServeHTTP(r, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if r.Code != http.StatusOK || r.Body.String() != "degraded\n" || b.interval(search) != 30*time.Second {
+		t.Fatalf("quota pause mishandled: %d %s, %s", r.Code, r.Body, b.interval(search))
+	}
+	b.set(live.name, "ok", checkInfo{})
+	if b.health() != "ok" || b.interval(search) != time.Minute {
+		t.Fatal("recovery did not reset search interval and health")
+	}
+}
+
+func TestStatusDistinguishesRecentFromRepeated(t *testing.T) {
+	b := newStatusBoard([]source{{name: "Facebook" + alertSuffix}})
+	name := b.order[0]
+	b.set(name, "ok", checkInfo{})
+	b.scan(name, postHash("old"), b.started.Add(-time.Hour), false)
+	if b.view().sources[0].Fresh != 0 {
+		t.Fatal("old indexed result counted as new")
+	}
+	b.scan(name, postHash("new"), b.started, false)
+	b.scan(name, postHash("new"), b.started, true)
+	v := b.view().sources[0]
+	raw, err := json.Marshal(v)
+	if err != nil || v.Scanned != 3 || v.Matched != 1 || v.Fresh != 1 || !v.Newest.Equal(b.started) || !strings.Contains(string(raw), `"fresh_unique_estimate":1`) {
+		t.Fatalf("repeat poll counted as fresh or missing status: %s", raw)
+	}
 }

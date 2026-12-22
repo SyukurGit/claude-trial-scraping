@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -123,8 +124,8 @@ func (t *telegram) send(ctx context.Context, msg message) (int64, error) {
 
 // The original chat and seen pairs stay readable across upgrades.
 type telegramState struct {
-	Chat int64    `json:"chat"`
-	Seen [][2]any `json:"seen"`
+	Chat         int64          `json:"chat"`
+	Seen         [][2]any       `json:"seen"`
 	Pending      []*queuedAlert `json:"pending,omitempty"`
 	BlockedUntil time.Time      `json:"blocked_until,omitzero"`
 }
@@ -150,10 +151,12 @@ func (t *telegram) load() error {
 		}
 		t.seen[key] = int64(at)
 	}
-	t.pending, t.blockedUntil = state.Pending, state.BlockedUntil
+	// Older versions also queued offers without a code.
+	t.pending = slices.DeleteFunc(state.Pending, func(q *queuedAlert) bool { return q != nil && len(q.Codes) == 0 })
+	t.blockedUntil = state.BlockedUntil
 	t.reserved = make(map[string]int64)
 	for _, q := range t.pending {
-		if q == nil || q.At.IsZero() || q.Attempts < 0 || len(q.Keys) != max(1, len(q.Codes)) {
+		if q == nil || q.At.IsZero() || q.Attempts < 0 || len(q.Keys) != len(q.Codes) {
 			return errors.New("format antrean Telegram tidak sesuai")
 		}
 		for _, key := range q.Keys {
@@ -242,7 +245,7 @@ func connectTelegram(ctx context.Context, token string, check, pair bool, feeds 
 	case configured != "":
 		chat, err = strconv.ParseInt(configured, 10, 64)
 	}
-	if err != nil || chat <= 0 || chat > 1<<53-1 {
+	if err != nil || chat <= 0 || chat > maxSafeInteger {
 		return nil, errChatID
 	}
 	if !pair && chat == t.chat {
@@ -259,7 +262,7 @@ func connectTelegram(ctx context.Context, token string, check, pair bool, feeds 
 	}
 	msg := message{Reply: menuKeyboard, Preview: &preview{Disabled: true}}
 	if pair {
-		msg.Text = "Chat terpasang. Setelah layanan berjalan, ketik /menu untuk melihat sumber, status, dan koneksi."
+		msg.Text = "Chat terpasang. Setelah layanan berjalan, ketik /menu."
 		msg.Reply = &markup{Rows: [][]button{manualSearch}}
 	} else {
 		msg.Text = menuText(feeds)

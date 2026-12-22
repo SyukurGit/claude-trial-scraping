@@ -35,9 +35,8 @@ type performance struct {
 }
 
 type scanTotals struct {
-	Posts      []byte
-	Outcomes   [len(rejectionLabels)]int64
-	Duplicates int64
+	Posts    []byte
+	Outcomes [len(rejectionLabels)]int64
 }
 
 type performanceAlert struct {
@@ -190,16 +189,7 @@ func (p *performance) observe(route string, hash uint64, rejection string) {
 	}
 }
 
-func (p *performance) duplicate(route string, count int) {
-	if p == nil || count <= 0 {
-		return
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.bucket(route).Duplicates += int64(count)
-}
-
-func (p *performance) delivered(route string, keys []string, codeCount int, lag time.Duration, messageID int64) {
+func (p *performance) delivered(route string, keys []string, lag time.Duration, messageID int64) {
 	if p == nil {
 		return
 	}
@@ -212,7 +202,7 @@ func (p *performance) delivered(route string, keys []string, codeCount int, lag 
 	}
 	p.Alerts = append(p.Alerts, performanceAlert{
 		At: now.UnixMilli(), ID: messageID, Route: route, Lag: max(lag, 0),
-		Codes: slices.Clone(keys[:min(codeCount, len(keys))]),
+		Codes: slices.Clone(keys),
 	})
 }
 
@@ -263,10 +253,10 @@ func (s *scanTotals) distinctPosts() int64 {
 
 type performanceRow struct {
 	scanTotals
-	name         string
-	unique, sent int
-	lag          time.Duration
-	votes        [len(voteLabels)]int
+	name   string
+	unique int
+	lags   []time.Duration
+	votes  [len(voteLabels)]int
 }
 
 func (p *performance) ranking(feeds []source) []*performanceRow {
@@ -290,7 +280,6 @@ func (p *performance) ranking(feeds []source) []*performanceRow {
 	for _, routes := range p.Hours {
 		for name, s := range routes {
 			r := row(name)
-			r.Duplicates += s.Duplicates
 			for i, n := range s.Outcomes {
 				r.Outcomes[i] += n
 			}
@@ -303,8 +292,7 @@ func (p *performance) ranking(feeds []source) []*performanceRow {
 	seen := make(map[string]bool)
 	for _, a := range p.Alerts {
 		r := row(a.Route)
-		r.sent++
-		r.lag += a.Lag
+		r.lags = append(r.lags, a.Lag)
 		for _, key := range a.Codes {
 			if !seen[key] {
 				seen[key] = true
@@ -323,37 +311,57 @@ func (p *performance) ranking(feeds []source) []*performanceRow {
 
 func (p *performance) report(feeds []source) string {
 	if p == nil {
-		return "Performa belum tersedia."
-	}
-	var b strings.Builder
-	b.WriteString("Performa · 7 hari terakhir\nUrutan: suara berhasil, lalu kode unik (jalur pertama). Pos unik berupa estimasi; penolakan per pemindaian.\n")
-	for _, f := range feeds {
-		if f.quota != nil {
-			used, limit := f.quota()
-			fmt.Fprintf(&b, "Kuota live hari ini (UTC): %.1f / %d MiB\n", float64(used)/(1<<20), limit>>20)
-			break
-		}
+		return "📈 Performa belum tersedia."
 	}
 	rows := p.ranking(feeds)
-	for i, r := range rows {
-		var line strings.Builder
-		fmt.Fprintf(&line, "\n%d. %s · %d kode unik · %d duplikat\n~%s pos unik · %d kandidat · %d alert", i+1, r.name, r.unique, r.Duplicates, thousands(r.distinctPosts()), r.Outcomes[0], r.sent)
-		if r.sent > 0 {
-			fmt.Fprintf(&line, " · rata-rata %d ms\nSuara: berhasil %d, habis %d, palsu %d, promo %d", r.lag.Milliseconds()/int64(r.sent), r.votes[0], r.votes[1], r.votes[2], r.votes[3])
-		}
-		sep := "\nDitolak: "
-		for j, n := range r.Outcomes {
-			if j != 0 && n > 0 {
-				fmt.Fprintf(&line, "%s%s %s", sep, rejectionLabels[j], thousands(n))
-				sep = ", "
+	var alerts, unique, fast, soon int
+	var votes [len(voteLabels)]int
+	var outcomes [len(rejectionLabels)]int64
+	for _, r := range rows {
+		unique += r.unique
+		alerts += len(r.lags)
+		for _, lag := range r.lags {
+			switch {
+			case lag <= 30*time.Second:
+				fast++
+			case lag <= 3*time.Minute:
+				soon++
 			}
 		}
-		if b.Len()+line.Len() > 3750 {
-			fmt.Fprintf(&b, "\n%d jalur lain tidak ditampilkan.", len(rows)-i)
-			break
+		for i, n := range r.votes {
+			votes[i] += n
 		}
-		b.WriteString(line.String())
+		for i, n := range r.Outcomes {
+			outcomes[i] += n
+		}
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "📈 Performa · 7 hari terakhir\n\n%d alert · %d kode unik\n", alerts, unique)
+	if alerts > 0 {
+		fmt.Fprintf(&b, "Jeda sejak diposting: ≤30 dtk %d · ≤3 mnt %d · lebih lama %d\n", fast, soon, alerts-fast-soon)
+		fmt.Fprintf(&b, "Penilaian: berhasil %d · habis %d · palsu %d · promo %d\n", votes[0], votes[1], votes[2], votes[3])
+	}
+	// Outcomes count every scan of a post, so only their relative size means anything.
+	fmt.Fprintf(&b, "Disaring per pemindaian: iklan %s · habis %s · minta %s\n", thousands(outcomes[2]), thousands(outcomes[3]), thousands(outcomes[4]))
+	var idle []string
+	rank := 0
+	for _, r := range rows {
+		if r.unique == 0 {
+			if slices.ContainsFunc(feeds, func(f source) bool { return f.name == r.name }) {
+				idle = append(idle, r.name)
+			}
+			continue
+		}
+		rank++
+		slices.Sort(r.lags)
+		fmt.Fprintf(&b, "\n%d. %s · %d kode unik\n~%s pos unik · median %s", rank, r.name, r.unique, thousands(r.distinctPosts()), span(r.lags[len(r.lags)/2]))
+		if r.votes != [len(voteLabels)]int{} {
+			fmt.Fprintf(&b, "\nBerhasil %d · habis %d · palsu %d · promo %d", r.votes[0], r.votes[1], r.votes[2], r.votes[3])
+		}
 		b.WriteByte('\n')
+	}
+	if len(idle) > 0 {
+		fmt.Fprintf(&b, "\nBelum menghasilkan kode unik: %s.", strings.Join(idle, ", "))
 	}
 	return b.String()
 }

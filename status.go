@@ -22,10 +22,10 @@ const unhealthyAfter = 30 * time.Minute
 // RSS host, so the status page shows only their kind and position.
 var publicSources = map[string]bool{
 	"Bluesky (live Zstd)": true, "Bluesky (domain)": true, "Bluesky (teks)": true,
-	"Mastodon": true, "V2EX": true, "Hacker News": true,
-	"X (Weir Free)": true, "X (Yahoo JP)": true, redlistenName: true, "Threads": true, "Reddit": true,
-	"Threads (Fediverse)": true, "Threads (web)": true,
-	"V2EX (komentar)": true, "Hacker News (komentar)": true,
+	"Mastodon": true, "V2EX": true, "V2EX (komentar)": true,
+	"Hacker News": true, "Hacker News (komentar)": true,
+	weirName: true, "X (Yahoo JP)": true, redlistenName: true,
+	"Threads (web)": true, boxFacebookName: true,
 }
 
 func publicSource(name string) bool {
@@ -51,24 +51,19 @@ type checkInfo struct {
 }
 
 type sourceStatus struct {
-	Name     string    `json:"name"`
-	State    string    `json:"state"` // menyambung, ok, gagal, jeda kuota, berhenti
-	Since    time.Time `json:"since"`
-	LastOK   time.Time `json:"last_ok,omitzero"`
-	Scanned  int64     `json:"scanned"`
-	Fresh    int64     `json:"fresh_unique_estimate"`
-	Newest   time.Time `json:"newest_at,omitzero"`
-	recent   scanTotals
-	Matched  int64     `json:"matched"`
-	Failures int64     `json:"failures"`
-	Delivered int64    `json:"delivered"`
-	Direct    int64    `json:"direct"`
-	Odd       int64    `json:"odd"`
-	DelayMS   int64    `json:"mean_delay_ms"`
-	delays    [4]int64
-	totalLag  time.Duration
-	lastPost time.Time
-	check    checkInfo
+	Name      string    `json:"name"`
+	State     string    `json:"state"` // menyambung, ok, gagal, jeda kuota, berhenti
+	Since     time.Time `json:"since"`
+	LastOK    time.Time `json:"last_ok,omitzero"`
+	Scanned   int64     `json:"scanned"`
+	Fresh     int64     `json:"fresh_unique_estimate"`
+	Newest    time.Time `json:"newest_at,omitzero"`
+	Matched   int64     `json:"matched"`
+	Failures  int64     `json:"failures"`
+	Delivered int64     `json:"delivered"`
+	recent    scanTotals
+	lastPost  time.Time
+	check     checkInfo
 }
 
 // statusBoard backs the opt-in RADAR_STATUS_ADDR page and the Telegram menu.
@@ -80,7 +75,7 @@ type statusBoard struct {
 	logOnly   bool
 	order     []string
 	sources   map[string]*sourceStatus
-	alerts, silent int
+	alerts    int
 	lastAlert time.Time
 	pending   int
 	retrying  int
@@ -152,37 +147,16 @@ func (b *statusBoard) scan(name string, hash uint64, at time.Time, matched bool)
 	}
 }
 
-func (b *statusBoard) alert(route string, rank int, lag time.Duration, silent bool) {
+func (b *statusBoard) alert(route string) {
 	if b == nil {
 		return
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.alerts++
-	if silent {
-		b.silent++
-	}
 	b.lastAlert = time.Now().UTC().Truncate(time.Second)
 	if s := b.sources[route]; s != nil {
 		s.Delivered++
-		s.totalLag += lag
-		s.DelayMS = s.totalLag.Milliseconds() / s.Delivered
-		switch rank {
-		case directPass:
-			s.Direct++
-		case oddPass:
-			s.Odd++
-		}
-		switch {
-		case lag <= 5*time.Second:
-			s.delays[0]++
-		case lag <= 30*time.Second:
-			s.delays[1]++
-		case lag <= maxAge:
-			s.delays[2]++
-		default:
-			s.delays[3]++
-		}
 	}
 }
 
@@ -223,7 +197,7 @@ func (b *statusBoard) interval(feed source) time.Duration {
 	return feed.interval
 }
 
-// A single flaky provider belongs in /koneksi, not in the pass inbox.
+// A single flaky provider belongs in /status, not in the pass inbox.
 // Wait for every route to be unavailable for a full outage window.
 func (b *statusBoard) coverage() (online, outage bool) {
 	b.mu.Lock()
@@ -269,20 +243,20 @@ func (b *statusBoard) health() string {
 // boardView is a consistent copy. names holds the internal source names, which
 // may be private; sources[i].Name is the public label.
 type boardView struct {
-	started, lastAlert time.Time
-	alerts, silent     int
-	pending, retrying, dropped int
-	telegram           bool
-	names              []string
-	sources            []sourceStatus
+	started, lastAlert                 time.Time
+	alerts, pending, retrying, dropped int
+	telegram                           bool
+	names                              []string
+	sources                            []sourceStatus
 }
 
 func (b *statusBoard) view() boardView {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	v := boardView{started: b.started, lastAlert: b.lastAlert, alerts: b.alerts, telegram: !b.logOnly, names: b.order}
-	v.silent = b.silent
-	v.pending, v.retrying, v.dropped = b.pending, b.retrying, b.dropped
+	v := boardView{
+		started: b.started, lastAlert: b.lastAlert, telegram: !b.logOnly, names: b.order,
+		alerts: b.alerts, pending: b.pending, retrying: b.retrying, dropped: b.dropped,
+	}
 	v.sources = make([]sourceStatus, 0, len(b.order))
 	for _, name := range b.order {
 		s := *b.sources[name]
@@ -312,15 +286,15 @@ func (b *statusBoard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Started   time.Time      `json:"started"`
 		Telegram  bool           `json:"telegram_enabled"`
 		Alerts    int            `json:"alerts"`
-		Silent    int            `json:"silent_alerts"`
 		LastAlert *time.Time     `json:"last_alert,omitempty"`
 		Pending   int            `json:"pending"`
 		Retrying  int            `json:"retrying"`
 		Dropped   int            `json:"dropped"`
 		Sources   []sourceStatus `json:"sources"`
-	}{Status: b.health(), Started: v.started, Telegram: v.telegram, Alerts: v.alerts, Sources: v.sources}
-	report.Silent = v.silent
-	report.Pending, report.Retrying, report.Dropped = v.pending, v.retrying, v.dropped
+	}{
+		Status: b.health(), Started: v.started, Telegram: v.telegram, Alerts: v.alerts,
+		Pending: v.pending, Retrying: v.retrying, Dropped: v.dropped, Sources: v.sources,
+	}
 	if !v.lastAlert.IsZero() {
 		report.LastAlert = &v.lastAlert
 	}

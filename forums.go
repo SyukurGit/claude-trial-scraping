@@ -16,18 +16,12 @@ const discussionAge = 7 * 24 * time.Hour
 
 // A request (or even an exhausted offer) is a good place to look for replies.
 // Only the reply itself goes through the alert filters, never its parent's text.
-var discussionTerms = regexp.MustCompile(`(?i)\b(?:guest[ -]?pass(?:es)?|claude (?:pro )?pass(?:es)?|claude(?:\.ai| pro| code)?[ /-]+referrals?|referral (?:for )?claude)\b|邀请码|邀请链接|体验卡|免费试用|[七7]天体验`)
+var discussionTerms = regexp.MustCompile(`(?i)\b(?:guest[ -]?pass(?:es)?|claude (?:pro )?pass(?:es)?|claude(?:\.ai| pro| code)?[ /-]+referrals?|referral (?:for )?claude)\b` +
+	`|\bclaude\b[^.!?;]{0,36}\b(?:invites?|free week|free trial|(?:7|seven)[ -]day trial)\b` +
+	`|邀请码|邀请链接|周卡|[七7]\s*天(?:免费|试用|体验)|体验[码卡]|體驗卡|免费试用|一周免费|免费[一1七7][周天]`)
 
 func passDiscussion(p post) bool {
-	if passTerms.MatchString(p.text) || discussionTerms.MatchString(p.text) || directOffer.MatchString(p.text) {
-		return true
-	}
-	for _, link := range p.links {
-		if referral(link) != "" {
-			return true
-		}
-	}
-	return false
+	return discussionTerms.MatchString(p.text) || slices.ContainsFunc(p.links, func(link string) bool { return referral(link) != "" })
 }
 
 type discussion struct {
@@ -105,6 +99,19 @@ func (e *v2Entry) post(topic int64) (post, bool) {
 	return post{source: "V2EX", url: url, at: time.Unix(e.Created, 0), text: text, links: links}, true
 }
 
+func v2ex(ctx context.Context, emit func(post)) error {
+	var topics []v2Entry
+	if err := getJSON(ctx, "https://www.v2ex.com/api/topics/latest.json", &topics); err != nil {
+		return err
+	}
+	for i := range topics {
+		if p, ok := topics[i].post(0); ok {
+			emit(p)
+		}
+	}
+	return nil
+}
+
 func v2Discussions() source {
 	var threads discussions
 	var discover time.Time
@@ -158,6 +165,55 @@ func v2Discussions() source {
 		}
 		return nil
 	}}
+}
+
+type hnHit struct {
+	ObjectID    string `json:"objectID"`
+	CreatedAt   string `json:"created_at"`
+	Title       string `json:"title"`
+	StoryText   string `json:"story_text"`
+	CommentText string `json:"comment_text"`
+	URL         string `json:"url"`
+}
+
+func hackerNewsPost(hit hnHit) (post, bool) {
+	at := parseTime(hit.CreatedAt)
+	if !socialDigits.MatchString(hit.ObjectID) || at.IsZero() {
+		return post{}, false
+	}
+	text, links := htmlContent(hit.Title + " " + hit.StoryText + " " + hit.CommentText)
+	if hit.URL != "" {
+		links = append(links, hit.URL)
+	}
+	return post{source: "Hacker News", url: "https://news.ycombinator.com/item?id=" + hit.ObjectID, at: at, text: text, links: links}, true
+}
+
+func hackerNews(ctx context.Context, emit func(post)) error {
+	since := strconv.FormatInt(time.Now().Add(-staleAge).Unix(), 10)
+	queries := []string{"query=%22claude.ai%2Freferral%22&hitsPerPage=20", "query=claude&numericFilters=created_at_i%3E" + since + "&hitsPerPage=100"}
+	seen := make(map[string]bool)
+	for _, query := range queries {
+		endpoint := "https://hn.algolia.com/api/v1/search_by_date?" + query + "&attributesToHighlight=none&attributesToRetrieve=objectID,created_at,title,story_text,comment_text,url"
+		var result struct {
+			Hits []hnHit `json:"hits"`
+		}
+		if err := getJSON(ctx, endpoint, &result); err != nil {
+			return err
+		}
+		if result.Hits == nil {
+			return errors.New("hasil pencarian Hacker News tidak sesuai")
+		}
+		for _, hit := range result.Hits {
+			if seen[hit.ObjectID] {
+				continue
+			}
+			if p, ok := hackerNewsPost(hit); ok {
+				seen[hit.ObjectID] = true
+				emit(p)
+			}
+		}
+	}
+	return nil
 }
 
 func hnDiscussions() source {
@@ -219,8 +275,4 @@ func hnDiscussions() source {
 		}
 		return search("tags=comment,("+strings.Join(tags, ",")+")&hitsPerPage=100", staleAge, true)
 	}}
-}
-
-func discussionSources() []source {
-	return []source{v2Discussions(), hnDiscussions()}
 }

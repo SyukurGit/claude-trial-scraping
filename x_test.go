@@ -2,10 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -35,10 +37,10 @@ func TestSocialXAndHackerNewsReferral(t *testing.T) {
 
 func TestSocialXRepost(t *testing.T) {
 	now := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
-	original := xResult{ID: "123", CreatedAt: "2026-10-01T10:00:00Z", Text: "I have 3 guest passes for Claude Pro https://t.co/abc"}
+	original := xResult{ID: "123", CreatedAt: "2026-10-01T10:00:00Z", Text: "https://claude.ai/referral/NS6KRleuZQ"}
 	p, ok := xPost(&original)
-	if it := candidate(p, now); !ok || it == nil || len(it.codes) != 0 {
-		t.Fatalf("t.co alone should give a text-only offer, got %+v", it)
+	if !ok || candidate(p, now) == nil {
+		t.Fatalf("missed the original: %+v", p)
 	}
 	repost, ok := xPost(&xResult{ID: "456", CreatedAt: "2026-10-01T11:00:00Z", RetweetedPost: &original})
 	if !ok || repost.url != p.url || !repost.at.Equal(now) || candidate(repost, now.Add(time.Hour)) != nil {
@@ -96,62 +98,6 @@ func TestSocialFreeWeirLimit(t *testing.T) {
 	free.Balance, free.Available = 5006, 5006
 	if got, _ := freeWeirLimit(free, now); got != 1 {
 		t.Errorf("referral credits must not raise free grant limit, got %d", got)
-	}
-}
-
-func TestSocialMastodonBoost(t *testing.T) {
-	now := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
-	var status mastodonStatus
-	if err := json.Unmarshal([]byte(`{
-		"id":"123", "created_at":"2026-10-01T10:00:00Z", "visibility":"public",
-		"account":{"acct":"alice@example.org"},
-		"content":"<p><a href=\"https://claude.ai/referral/aB0-cD_e12?s=ios&amp;e=web\"><span>claude.ai/referral/aB0…</span></a></p>"
-	}`), &status); err != nil {
-		t.Fatal(err)
-	}
-	p, ok := mastodonPost(&status)
-	if !ok || p.url != "https://mastodon.social/@alice@example.org/123" {
-		t.Fatalf("Mastodon post: %+v", p)
-	}
-	it := candidate(p, now)
-	plain := candidate(post{source: "Threads", url: "https://www.threads.com/@test/post/xyz", at: now, text: "https://claude.ai/referral/aB0-cD_e12"}, now)
-	if it == nil || plain == nil || !slices.Equal(it.keys, plain.keys) {
-		t.Fatalf("expected original href, got %+v", it)
-	}
-	boost, ok := mastodonPost(&mastodonStatus{CreatedAt: "2026-10-01T10:30:01Z", Reblog: &status})
-	if !ok || !boost.at.Equal(now) || candidate(boost, now.Add(1801*time.Second)) != nil {
-		t.Fatalf("boost refreshed original: %+v", boost)
-	}
-	status.Visibility = "private"
-	if _, ok := mastodonPost(&status); ok {
-		t.Fatal("accepted private post")
-	}
-	status.Visibility = "public"
-	status.Account.Acct = "alice@example.org/fake"
-	if _, ok := mastodonPost(&status); ok {
-		t.Fatal("accepted malformed account")
-	}
-}
-
-func TestSocialSourcesConfiguration(t *testing.T) {
-	for _, key := range []string{"RADAR_WEIR_KEY", "RADAR_THREADS_TOKEN", "RADAR_FB_PAGES", "RADAR_FB_TOKEN", "RADAR_REDDIT_ID", "RADAR_REDDIT_SECRET", "RADAR_REDDIT_USER"} {
-		t.Setenv(key, "")
-	}
-	if _, err := socialSources(); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("RADAR_FB_TOKEN", "token")
-	for _, pages := range []string{"", "12,", "12,not-a-page"} {
-		t.Setenv("RADAR_FB_PAGES", pages)
-		if _, err := socialSources(); err == nil {
-			t.Errorf("accepted invalid pages %q", pages)
-		}
-	}
-	t.Setenv("RADAR_FB_PAGES", "12, 34,12")
-	t.Setenv("RADAR_REDDIT_ID", "id")
-	t.Setenv("RADAR_REDDIT_SECRET", "secret")
-	if _, err := socialSources(); err == nil {
-		t.Fatal("accepted incomplete Reddit configuration")
 	}
 }
 
@@ -214,4 +160,63 @@ func TestYahooRealtimeSearch(t *testing.T) {
 	if err := run(t.Context(), nil); err == nil {
 		t.Fatal("response without a timeline counted as a successful scan")
 	}
+}
+
+func TestXQuoteDoesNotRefreshOriginal(t *testing.T) {
+	var batch []xResult
+	if err := json.Unmarshal([]byte(`[{"id":"12","createdAt":"2026-10-01T09:30:00Z","text":"look at this","quotedPost":{"id":"10","createdAt":"2026-10-01T09:29:00Z","entities":{"urls":["https://claude.ai/referral/NS6KRleuZQ"]}}},{"id":"13","createdAt":"2026-10-01T09:30:00Z","quotedPost":{"id":"11","createdAt":"2026-10-01T09:00:00Z","text":"https://claude.ai/referral/012345678Q"}}]`), &batch); err != nil {
+		t.Fatal(err)
+	}
+	now := parseTime(batch[0].CreatedAt)
+	var got []string
+	xHistory{}.publish(append(batch, *batch[0].QuotedPost), now, func(p post) {
+		if it := candidate(p, now); it != nil {
+			got = append(got, it.url, it.at.Format(time.RFC3339))
+		}
+	})
+	if !slices.Equal(got, []string{"https://x.com/i/status/10", "2026-10-01T09:29:00Z"}) {
+		t.Fatalf("lost identity, refreshed or duplicated quote: %v", got)
+	}
+}
+
+func TestWeirDoesNotSearchPaidAccount(t *testing.T) {
+	useTestTransport(t, func(r *http.Request) (int, string) {
+		if r.URL.Path != "/v1/usage" {
+			t.Fatal("attempt to spend a paid balance")
+		}
+		return 200, `{"data":{"tier":"t1","spendingPaused":false,"available":50,"balance":50,"freeGrant":{"remaining":50,"resetsAt":"2099-01-01T00:00:00Z"}}}`
+	})
+	if err := weirSource("test").run(t.Context(), nil); err == nil {
+		t.Fatal("X did not signal unavailable free access")
+	}
+}
+
+func TestWeirSearchesOnlyTheLastMinute(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		usage := fmt.Sprintf(`{"data":{"tier":"free","spendingPaused":false,"available":4500,"balance":4500,"freeGrant":{"remaining":4500,"resetsAt":%q}}}`,
+			time.Now().UTC().Add(10*24*time.Hour).Format(time.RFC3339))
+		searches := 0
+		useTestTransport(t, func(r *http.Request) (int, string) {
+			if r.URL.Path == "/v1/usage" {
+				return 200, usage
+			}
+			var search struct {
+				Query string
+				Since time.Time
+			}
+			if err := json.NewDecoder(r.Body).Decode(&search); err != nil || search.Query != xQuery || time.Since(search.Since) != weirXAge {
+				t.Errorf("unexpected search: %+v, %v", search, err)
+			}
+			searches++
+			return 200, `{"data":[]}`
+		})
+		feed := weirSource("test")
+		if err := feed.run(t.Context(), func(post) {}); err != nil || searches != 1 {
+			t.Fatalf("%d searches, %v", searches, err)
+		}
+		// 4,500 credits over ten days pay for one empty search every 3.2 minutes.
+		if delay := feed.pollDelay(); delay < 3*time.Minute || delay > 4*time.Minute {
+			t.Fatalf("credits would run out or go unused: every %v", delay)
+		}
+	})
 }

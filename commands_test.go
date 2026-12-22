@@ -28,7 +28,7 @@ func TestCommandsAnswerOnlyPairedChat(t *testing.T) {
 			}
 			replies = append(replies, msg.message)
 			return 200, `{"ok":true,"result":{"message_id":1,"chat":{"id":23,"type":"private"}}}`
-		case "answerCallbackQuery":
+		case "getMe", "answerCallbackQuery":
 			return 200, `{"ok":true,"result":true}`
 		}
 		t.Fatalf("unexpected Telegram call %s", req.URL.Path)
@@ -55,9 +55,12 @@ func TestCommandsAnswerOnlyPairedChat(t *testing.T) {
 	if len(replies) != 2 {
 		t.Fatalf("got %d replies, want 2: strangers, groups and stale requests get none", len(replies))
 	}
-	// The owner sees the private source names the public status page hides.
-	if !strings.Contains(replies[0].Text, "Mastodon") || !strings.Contains(replies[1].Text, "RSS/Atom feeds.example.org") {
+	if !strings.Contains(replies[0].Text, "0/2") || !strings.Contains(replies[1].Text, "RSS/Atom") {
 		t.Fatalf("unexpected replies: %q, %q", replies[0].Text, replies[1].Text)
+	}
+	// The owner sees the private source names the public status page hides.
+	if detail := tg.mediaText(feeds, "RSS/Atom"); !strings.Contains(detail, "RSS/Atom feeds.example.org") {
+		t.Fatal(detail)
 	}
 }
 
@@ -78,26 +81,21 @@ func TestMediaPanelSeparatesSearchFromPausedStream(t *testing.T) {
 	if detail := tg.mediaText(feeds, "Mastodon"); !strings.Contains(detail, "403") {
 		t.Fatalf("access failure missing: %s", detail)
 	}
-	t.Setenv("RADAR_FB_TOKEN", "private-value")
-	if detail := tg.mediaText(feeds, "Facebook"); !strings.Contains(detail, "RADAR_FB_PAGES") || strings.Contains(detail, "private-value") {
+	t.Setenv("RADAR_BOX_KEY", "private-value")
+	if detail := tg.mediaText(feeds, "Facebook"); !strings.Contains(detail, "RADAR_FB_BOX_GROUPS") || strings.Contains(detail, "private-value") {
 		t.Fatalf("inactive platform must show required settings, never secrets: %s", detail)
 	}
 }
 
-func TestStatusIncludesScansFromPausedSources(t *testing.T) {
+func TestStatusNamesOnlyTroubledRoutes(t *testing.T) {
+	useTestTransport(t, func(*http.Request) (int, string) { return 200, `{"ok":true,"result":{"id":42}}` })
 	feeds := []source{{name: "Bluesky (live Zstd)"}, {name: "Bluesky (teks)", interval: time.Minute}}
-	tg := &telegram{board: newStatusBoard(feeds)}
-	for range 750 {
-		tg.board.scan(feeds[0].name, postHash("first"), time.Now(), false)
-	}
-	for range 555 {
-		tg.board.scan(feeds[1].name, postHash("second"), time.Now(), true)
-	}
+	tg := &telegram{endpoint: "https://api.telegram.org/bot42:test/", chat: 23, board: newStatusBoard(feeds)}
 	tg.board.set(feeds[0].name, "jeda kuota", checkInfo{})
 	tg.board.set(feeds[1].name, "ok", checkInfo{})
-	status := tg.statusText()
-	if !strings.Contains(status, "1/2") || !strings.Contains(status, "1.305") {
-		t.Fatalf("paused stream should count toward total scans, not open connections: %s", status)
+	status := tg.statusText(t.Context(), feeds)
+	if !strings.Contains(status, "1/2 berjalan") || !strings.Contains(status, "Bluesky (live Zstd): kuota habis") || strings.Contains(status, feeds[1].name) || strings.Contains(status, "Telegram: gagal") {
+		t.Fatal(status)
 	}
 }
 

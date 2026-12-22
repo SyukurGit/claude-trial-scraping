@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -13,60 +12,6 @@ import (
 	"testing/synctest"
 	"time"
 )
-
-// Public checks cannot exercise these sources without account credentials.
-func TestOptionalSourceMetadata(t *testing.T) {
-	const code = "NS6KRleuZQ"
-	const link = "https://claude.ai/referral/" + code
-	at := parseTime("2026-10-01T10:00:00Z")
-	useTestTransport(t, func(r *http.Request) (int, string) {
-		switch r.URL.Host {
-		case "graph.threads.com":
-			if r.URL.Path == "/v1.0/me" {
-				return 200, `{"username":"owner"}`
-			}
-			return 200, `{"data":[{"permalink":"https://www.threads.com/@a/post/x","timestamp":"2026-10-01T10:00:00+0000","link_attachment_url":"` + link + `"}]}`
-		case "graph.facebook.com":
-			return 200, `{"data":[{"is_published":true,"permalink_url":"https://www.facebook.com/1/posts/2","created_time":"2026-10-01T10:00:00+0000","attachments":{"data":[{"unshimmed_url":"` + link + `"}]}},{"is_published":false,"permalink_url":"https://www.facebook.com/1/posts/3","created_time":"2026-10-01T10:00:00+0000","message":"` + link + `"}]}`
-		case "www.reddit.com":
-			return 200, `{"access_token":"test-access","expires_in":3600}`
-		case "oauth.reddit.com":
-			if r.Header.Get("Authorization") != "Bearer test-access" {
-				return 401, ""
-			}
-			if strings.HasSuffix(r.URL.Path, "/comments") {
-				return 200, fmt.Sprintf(`{"data":{"children":[{"data":{"created_utc":%d,"body":"%s","permalink":"/r/claude/comments/1/weekly/2/"}}]}}`, at.Unix(), link)
-			}
-			return 200, `{"data":{"children":[]}}`
-		}
-		return 404, ""
-	})
-	for _, scan := range []func(context.Context, func(post)) error{threads("test"), facebook("1", "test"), reddit("id", "secret", "reader")} {
-		var received int
-		err := scan(t.Context(), func(p post) {
-			it := candidate(p, at)
-			if it == nil || len(it.codes) != 1 || it.codes[0] != code {
-				t.Fatalf("lost link: %+v", p)
-			}
-			received++
-		})
-		if err != nil || received != 1 {
-			t.Fatalf("public referrals: %d, err=%v", received, err)
-		}
-	}
-}
-
-func TestWeirDoesNotSearchPaidAccount(t *testing.T) {
-	useTestTransport(t, func(r *http.Request) (int, string) {
-		if r.URL.Path != "/v1/usage" {
-			t.Fatal("attempt to spend a paid balance")
-		}
-		return 200, `{"data":{"tier":"t1","spendingPaused":false,"available":50,"balance":50,"freeGrant":{"remaining":50,"resetsAt":"2099-01-01T00:00:00Z"}}}`
-	})
-	if err := weirSource("test").run(t.Context(), nil); err == nil {
-		t.Fatal("X did not signal unavailable free access")
-	}
-}
 
 func TestMonitorRecoveryAndDuplicateDelivery(t *testing.T) {
 	t.Setenv("RADAR_PING_URL", "")
@@ -267,6 +212,30 @@ func TestHeartbeatWaitsAndPausesWhileDown(t *testing.T) {
 		cancel()
 		if len(pings) != 1 || <-pings != 10*time.Minute {
 			t.Fatal("heartbeat must wait one interval and pause while alerts cannot be delivered")
+		}
+	})
+}
+
+func TestMonitorTemporaryForbidden(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		start := time.Now()
+		n := 0
+		feed := source{name: "Mastodon", interval: time.Minute, run: func(context.Context, func(post)) error {
+			n++
+			switch n {
+			case 1:
+				return &httpFailure{status: 403}
+			case 3:
+				cancel()
+			}
+			return nil
+		}}
+		tg := &telegram{logOnly: true, board: newStatusBoard([]source{feed})}
+		monitor(ctx, feed, tg, nil)
+		if n != 3 || time.Since(start) != 16*time.Minute || tg.board.view().sources[0].State != "ok" {
+			t.Fatalf("did not recover after cooldown: %d checks, %v", n, time.Since(start))
 		}
 	})
 }

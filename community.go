@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -91,14 +90,15 @@ func rankCommunities(rows []discovery) {
 	})
 }
 
+// discover ranks where links come from, including posts too old to alert.
 func (p *performance) discover(entry post, now time.Time, it *item, reason string) {
 	if p == nil || now.Sub(entry.at) >= performanceWindow || entry.at.After(now.Add(30*time.Second)) {
 		return
 	}
-	// Older indexed offers can suggest a community but never enter the outbox.
 	if reason == "usia" {
 		it, reason = classify(entry, entry.at)
 	}
+	// An unknown host has no original-post button, but it is worth listing.
 	if reason != "" && !(reason == "url" && entry.source == "Indeks") {
 		return
 	}
@@ -165,86 +165,40 @@ func (p *performance) discover(entry post, now time.Time, it *item, reason strin
 
 func (p *performance) communities() string {
 	var b strings.Builder
-	b.WriteString("Komunitas · 7 hari terakhir\n20 teratas berdasarkan link unik berformat normal per sumber, lalu waktu terbaru (WIB). Waktu indeks Google bisa terlambat. Bukan bukti pass aktif atau berhasil diklaim.\n")
+	b.WriteString("🏘 Komunitas · 7 hari terakhir\nTempat yang paling banyak memuat link unik, lalu yang terbaru (WIB). Belum tentu link-nya masih aktif.\n")
+	var ranked int
+	var sites []string
 	if p != nil {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		p.prune(time.Now())
 		rankCommunities(p.Discoveries)
-		for i, d := range p.Discoveries[:min(20, len(p.Discoveries))] {
+		for _, d := range p.Discoveries {
+			if len(d.Links) == 0 {
+				if !strings.Contains(d.Label, " ") {
+					sites = append(sites, d.Label)
+				}
+				continue
+			}
+			if ranked++; ranked > 20 {
+				continue
+			}
 			label := d.Label
 			if id, ok := strings.CutPrefix(label, "Facebook · grup "); ok && focusGroups[id] != "" {
-				label = "Facebook · " + focusGroups[id] + " (" + id + ")"
+				label = "Facebook · " + focusGroups[id]
 			}
 			suffix := ""
 			if len(d.Links) == 64 {
 				suffix = "+"
 			}
-			fmt.Fprintf(&b, "\n%d. %s · %d%s link · %s", i+1, label, len(d.Links), suffix, d.At.In(wib).Format("02/01 15:04"))
+			fmt.Fprintf(&b, "\n%d. %s · %d%s link · %s", ranked, label, len(d.Links), suffix, d.At.In(wib).Format("02/01 15:04"))
 		}
 	}
-	if p == nil || len(p.Discoveries) == 0 {
-		b.WriteString("\nBelum ada komunitas yang cocok.")
+	if ranked == 0 {
+		b.WriteString("\nBelum ada.")
 	}
-	return b.String()
-}
-
-// Raw unusual codes stay in a bounded, owner-only, in-memory list. Neither
-// a mixed post nor a repeat scan can push an unusual code to Telegram.
-type oddReview struct {
-	mu   sync.Mutex
-	rows []discovery
-}
-
-func (r *oddReview) separate(it *item, now time.Time) bool {
-	if len(it.codes) == 0 {
-		return true
-	}
-	n := 0
-	for i, code := range it.codes {
-		if usualCode(code) {
-			it.codes[n], it.keys[n] = code, it.keys[i]
-			n++
-			continue
-		}
-		r.add(code, windowStart(it.at, it.arrived), now)
-	}
-	clear(it.codes[n:])
-	clear(it.keys[n:])
-	it.codes, it.keys = it.codes[:n], it.keys[:n]
-	return n > 0
-}
-
-func (r *oddReview) add(code string, at, now time.Time) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.prune(now)
-	for _, row := range r.rows {
-		if row.Label == code {
-			return
-		}
-	}
-	if len(r.rows) == 16 {
-		r.rows = slices.Delete(r.rows, 0, 1)
-	}
-	r.rows = append(r.rows, discovery{Label: strings.Clone(code), At: at})
-}
-
-func (r *oddReview) prune(now time.Time) {
-	r.rows = slices.DeleteFunc(r.rows, func(d discovery) bool { return now.Sub(d.At) >= staleAge })
-}
-
-func (r *oddReview) text(now time.Time) string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.prune(now)
-	if len(r.rows) == 0 {
-		return "Belum ada kode janggal dalam 30 menit terakhir sejak bot aktif."
-	}
-	var b strings.Builder
-	b.WriteString("Kode janggal · 30 menit terakhir\nFormat tidak lazim, bisa palsu. Periksa manual hanya di claude.ai.\n")
-	for _, row := range slices.Backward(r.rows) {
-		fmt.Fprintf(&b, "\n%s WIB · %s", row.At.In(wib).Format("15:04:05"), row.Label)
+	if len(sites) > 0 {
+		fmt.Fprintf(&b, "\n\nSitus lain yang memuat link: %s", strings.Join(sites[:min(10, len(sites))], ", "))
 	}
 	return b.String()
 }

@@ -70,7 +70,7 @@ func TestMonitorWithoutTelegram(t *testing.T) {
 	}
 	tg.board = newStatusBoard(nil)
 	tg.status(t.Context(), "offline")
-	it := item{source: "X", at: time.Now(), keys: []string{"unique"}}
+	it := item{source: "X", at: time.Now(), keys: []string{"unique"}, codes: []string{"NS6KRleuZQ"}}
 	if err := drainAlert(t, tg, it); err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,9 @@ func TestTelegramNodeStateAndChatChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "42.json")
-	if err := os.WriteFile(path, []byte(`{"chat":23,"seen":[["digest",1790848800123]]}`), 0600); err != nil {
+	// The offer queued by an older version has no code and must not block startup.
+	const old = `{"chat":23,"seen":[["digest",1790848800123]],"pending":[{"Route":"Threads","Source":"Threads","URL":"https://www.threads.com/@a/post/b","At":"2026-10-01T10:00:00Z","Keys":["offer"],"Codes":null}]}`
+	if err := os.WriteFile(path, []byte(old), 0600); err != nil {
 		t.Fatal(err)
 	}
 	ack := `{"ok":true,"result":{"chat":{"type":"private","id":23},"message_id":11}}`
@@ -176,7 +178,7 @@ func TestTelegramNodeStateAndChatChange(t *testing.T) {
 		return 0, ""
 	})
 	tg, err := connectTelegram(t.Context(), "42:test", false, false, nil)
-	if err != nil || tg.chat != 23 || tg.seen["digest"] != 1790848800123 || sends != 0 {
+	if err != nil || tg.chat != 23 || tg.seen["digest"] != 1790848800123 || len(tg.pending) != 0 || sends != 0 {
 		t.Fatalf("old state not reused: %v, %v", tg, err)
 	}
 	t.Setenv("RADAR_TG_CHAT_ID", "24")
@@ -184,7 +186,7 @@ func TestTelegramNodeStateAndChatChange(t *testing.T) {
 		t.Fatal("accepted confirmation from a different chat")
 	}
 	data, err := os.ReadFile(path)
-	if err != nil || strings.TrimSpace(string(data)) != `{"chat":23,"seen":[["digest",1790848800123]]}` {
+	if err != nil || strings.TrimSpace(string(data)) != old {
 		t.Fatalf("old state changed without confirmation: %s, %v", data, err)
 	}
 	ack = `{"ok":true,"result":{"chat":{"type":"private","id":24},"message_id":12}}`
@@ -207,7 +209,7 @@ func TestTelegramDeliveryRequiresPrivateAck(t *testing.T) {
 		now := time.Now().UTC()
 		tg := &telegram{endpoint: "https://api.telegram.org/bot42:test/", chat: 23, path: filepath.Join(t.TempDir(), "42.json"),
 			seen: map[string]int64{"old": now.Add(-time.Hour).UnixMilli(), "new": now.Add(-24 * time.Hour).UnixMilli()}}
-		it := item{source: "X", url: "https://x.com/test/status/123", at: now.Add(-maxAge), keys: []string{"old", "new"}, codes: []string{"aaaaaaaaaA", "bbbbbbbbbQ"}}
+		it := item{source: "X", url: "https://x.com/test/status/123", at: now.Add(-3 * time.Minute), keys: []string{"old", "new"}, codes: []string{"aaaaaaaaaA", "bbbbbbbbbQ"}}
 		calls := 0
 		useTestTransport(t, func(req *http.Request) (int, string) {
 			if _, seen := tg.seen["new"]; seen {
@@ -252,7 +254,7 @@ func TestTelegramStaleRetryAndPermanentError(t *testing.T) {
 			return code, `{"ok":false}`
 		})
 		start := time.Now().UTC()
-		it := item{source: "X", url: "https://x.com/test/status/123", at: start.Add(-staleAge + 2*time.Second), keys: []string{"offer"}}
+		it := item{source: "X", url: "https://x.com/test/status/123", at: start.Add(-staleAge + 2*time.Second), keys: []string{"offer"}, codes: []string{"NS6KRleuZQ"}}
 		if err := drainAlert(t, tg, it); err != nil || time.Since(start) != 2*time.Second || calls != 2 || len(tg.seen) != 0 {
 			t.Fatalf("stale delivery: %d attempts, %v", calls, err)
 		}

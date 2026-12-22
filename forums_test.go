@@ -122,7 +122,7 @@ func TestDiscussionRetention(t *testing.T) {
 }
 
 func TestDiscussionHealth(t *testing.T) {
-	for _, feed := range discussionSources() {
+	for _, feed := range []source{v2Discussions(), hnDiscussions()} {
 		t.Run(feed.name, func(t *testing.T) {
 			if !strings.HasPrefix(feed.name, "V2EX ") && !strings.HasPrefix(feed.name, "Hacker News ") {
 				t.Fatal("missing independent route name")

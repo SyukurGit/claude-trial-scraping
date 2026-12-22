@@ -15,18 +15,17 @@ func TestPerformanceReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	feeds := []source{{name: "A", quota: func() (int64, int64) { return 3 << 19, 128 << 20 }}, {name: "B"}}
+	feeds := []source{{name: "A"}, {name: "B"}}
 	entry := post{url: "https://example.org/1"}
 	for _, reason := range []string{"", "", "usia", "iklan", "habis", "minta", "pola", "url"} {
 		p.observe("A", postHash(entry.url), reason)
 	}
-	p.duplicate("A", 3)
-	p.delivered("A", []string{digest("one"), digest("two")}, 2, 500*time.Millisecond, 10)
-	p.delivered("A", []string{digest(entry.url)}, 0, 1500*time.Millisecond, 11)
-	p.delivered("B", []string{digest("one"), digest("three")}, 2, time.Second, 12)
-	p.delivered("B", []string{digest("four")}, 1, time.Second, 12)
+	p.delivered("A", []string{digest("one"), digest("two")}, 500*time.Millisecond, 10)
+	p.delivered("A", []string{digest("one")}, 1500*time.Millisecond, 11)
+	p.delivered("B", []string{digest("one"), digest("three")}, time.Minute, 12)
+	p.delivered("B", []string{digest("four")}, time.Second, 12)
 	text := p.report(feeds)
-	for _, want := range []string{"1.5 / 128 MiB", "1. A · 2 kode unik · 3 duplikat", "~1 pos unik · 2 kandidat · 2 alert · rata-rata 1000 ms", "usia 1, iklan 1, habis 1, minta 1, pola 1, url 1", "2. B · 1 kode unik"} {
+	for _, want := range []string{"3 alert · 3 kode unik", "≤30 dtk 2 · ≤3 mnt 1 · lebih lama 0", "iklan 1 · habis 1 · minta 1", "1. A · 2 kode unik\n~1 pos unik · median 2 dtk", "2. B · 1 kode unik"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %q in %q", want, text)
 		}
@@ -35,10 +34,10 @@ func TestPerformanceReport(t *testing.T) {
 	if text = p.report(feeds); !strings.Contains(text, "1. B · 1 kode unik") {
 		t.Fatal(text)
 	}
-	for i := range 200 {
+	for i := range 600 {
 		feeds = append(feeds, source{name: "Feed " + strconv.Itoa(i)})
 	}
-	if text = p.report(feeds); len(text) > 3800 || !strings.Contains(text, "jalur lain") || !strings.Contains(text, "1. B") {
+	if text = clip(p.report(feeds)); len([]rune(text)) > 4096 || !strings.Contains(text, "1. B") {
 		t.Fatal("oversized report did not preserve the ranking")
 	}
 }
@@ -51,7 +50,7 @@ func TestPerformanceFeedbackRestart(t *testing.T) {
 	}
 	entry := post{url: "https://private.example/post", text: "private content"}
 	p.observe("A", postHash(entry.url), "")
-	p.delivered("A", []string{digest("private-code")}, 1, time.Second, 42)
+	p.delivered("A", []string{digest("private-code")}, time.Second, 42)
 	if err := p.save(); err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +73,7 @@ func TestPerformanceFeedbackRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := restored.report(nil)
-	if !strings.Contains(text, "~1 pos unik") || !strings.Contains(text, "berhasil 1, habis 0, palsu 0, promo 0") {
+	if !strings.Contains(text, "~1 pos unik") || !strings.Contains(text, "berhasil 1 · habis 0 · palsu 0 · promo 0") {
 		t.Fatal(text)
 	}
 	restored.path = filepath.Join(path, "invalid.json")
@@ -90,9 +89,8 @@ func TestPerformanceWindow(t *testing.T) {
 			t.Fatal(err)
 		}
 		keys := []string{digest("shared")}
-		p.delivered("old", keys, 1, time.Second, 1)
+		p.delivered("old", keys, time.Second, 1)
 		p.feedback(1, "ok")
-		p.duplicate("old", 1)
 		for day := range 2 {
 			if day == 1 {
 				time.Sleep(24 * time.Hour)
@@ -101,7 +99,7 @@ func TestPerformanceWindow(t *testing.T) {
 				p.observe("live", postHash("https://example.org/"+digest(strconv.Itoa(i))), "pola")
 			}
 		}
-		p.delivered("live", keys, 1, time.Second, 2)
+		p.delivered("live", keys, time.Second, 2)
 		if rows := p.ranking(nil); len(rows) != 2 || rows[1].unique != 0 || rows[1].distinctPosts() < 8000 || rows[1].distinctPosts() > 12000 {
 			t.Fatal("repeated posts or codes counted twice across buckets")
 		}

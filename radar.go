@@ -7,16 +7,23 @@ import (
 	"net/mail"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
 
 const (
-	maxAge   = 3 * time.Minute
 	staleAge = 30 * time.Minute
 	// Google Alerts lists entries late. One first seen after start stays
 	// alertable while its own timestamp is younger than this.
 	indexAge = 6 * time.Hour
+
+	maxSafeInteger = 1<<53 - 1
+)
+
+var (
+	socialDigits = regexp.MustCompile(`^[0-9]+$`)
+	wib          = time.FixedZone("WIB", 7*60*60)
 )
 
 type post struct {
@@ -28,12 +35,12 @@ type post struct {
 }
 
 type source struct {
-	name     string
-	interval time.Duration // Zero for a continuous stream.
+	name      string
+	interval  time.Duration        // Zero for a continuous stream.
 	pollDelay func() time.Duration // Weir adjusts the next poll to the remaining free grant.
-	run      func(context.Context, func(post)) error
-	hook     http.HandlerFunc // Receives pushed matches on the status server.
-	quota    func() (used, limit int64) // Daily payload bytes; only the live stream has one.
+	run       func(context.Context, func(post)) error
+	hook      http.HandlerFunc           // Receives pushed matches on the status server.
+	quota     func() (used, limit int64) // Daily payload bytes; only the live stream has one.
 }
 
 type item struct {
