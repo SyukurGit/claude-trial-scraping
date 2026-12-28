@@ -16,27 +16,36 @@ var routeNames = strings.NewReplacer(" (grup)", " · Chrome", "live Zstd", "Jets
 
 func routeLabel(route string) string { return routeNames.Replace(route) }
 
+// place names where the post is, as exactly as its link tells.
+func (it item) place() string {
+	if u := safeURL(it.url); u != nil {
+		return cmp.Or(groupName(origin(it.source, u)), it.source)
+	}
+	return it.source
+}
+
+// provider names the service that found the post.
+func (it item) provider() string {
+	label := routeLabel(it.route)
+	if _, provider, ok := strings.Cut(label, " · "); ok {
+		return provider
+	}
+	return label
+}
+
 // passCard shows a pass the same way in an alert and in /pass: where it was
 // posted, its links, and the provider that found it.
 func passCard(it item, now time.Time) string {
-	name := it.source
-	if u := safeURL(it.url); u != nil {
-		name = cmp.Or(groupName(origin(it.source, u)), name)
-	}
 	var b strings.Builder
 	// Linking the name also keeps Telegram from turning an account like foo.id into a website.
-	fmt.Fprintf(&b, `<b><a href="%s">%s</a></b>`, html.EscapeString(it.url), html.EscapeString(name))
+	fmt.Fprintf(&b, `<b><a href="%s">%s</a></b>`, html.EscapeString(it.url), html.EscapeString(it.place()))
 	// Rebuild from the validated code, never from the raw referral URL.
 	for _, code := range it.codes {
 		b.WriteString("\nhttps://claude.ai/referral/" + code)
 	}
 	b.WriteByte('\n')
 	if it.route != "" {
-		label := routeLabel(it.route)
-		if _, provider, ok := strings.Cut(label, " · "); ok {
-			label = provider
-		}
-		fmt.Fprintf(&b, "via %s · ", html.EscapeString(label))
+		fmt.Fprintf(&b, "via %s · ", html.EscapeString(it.provider()))
 	}
 	b.WriteString(span(now.Sub(it.at)) + " lalu")
 	return b.String()

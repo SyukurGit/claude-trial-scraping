@@ -206,7 +206,7 @@ func TestTelegramDeliveryRequiresPrivateAck(t *testing.T) {
 				t.Fatal("deduplicated without a private acknowledgement")
 			}
 			var msg message
-			if err := json.NewDecoder(req.Body).Decode(&msg); err != nil || msg.ChatID != 23 || strings.Contains(msg.Text, it.codes[0]) || !strings.Contains(msg.Text, it.codes[1]) || !msg.Silent {
+			if err := json.NewDecoder(req.Body).Decode(&msg); err != nil || msg.ChatID != 23 || strings.Contains(msg.Text, it.codes[0]) || !strings.Contains(msg.Text, it.codes[1]) || msg.Silent {
 				t.Fatalf("bad notification: %+v, %v", msg, err)
 			}
 			calls++

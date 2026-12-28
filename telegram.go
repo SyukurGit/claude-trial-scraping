@@ -32,6 +32,7 @@ type telegram struct {
 	board          *statusBoard // Set by watch; nil in check and pair mode.
 	perf           *performance
 	review         review
+	alarms         chan<- item // Passes to ring on the phone; nil without RADAR_NTFY_URL.
 }
 
 type telegramChat struct {

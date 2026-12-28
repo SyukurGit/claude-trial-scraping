@@ -26,7 +26,7 @@ func TestCommunityDeliveryFeedbackAndReview(t *testing.T) {
 				return 200, `{"ok":true,"result":true}`
 			}
 			var msg message
-			if !strings.HasSuffix(r.URL.Path, "/sendMessage") || json.NewDecoder(r.Body).Decode(&msg) != nil || !msg.Silent || strings.Contains(msg.Text, "12345678") || !strings.Contains(msg.Text, "NS6KRleuZQ") || msg.Reply.Rows[1][0].Data != "vote:ok" {
+			if !strings.HasSuffix(r.URL.Path, "/sendMessage") || json.NewDecoder(r.Body).Decode(&msg) != nil || msg.Silent || strings.Contains(msg.Text, "12345678") || !strings.Contains(msg.Text, "NS6KRleuZQ") || msg.Reply.Rows[1][0].Data != "vote:ok" {
 				t.Errorf("unexpected alert or menu edit: %v", msg)
 			}
 			sent++

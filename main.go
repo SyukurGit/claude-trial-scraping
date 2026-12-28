@@ -110,7 +110,7 @@ func run() int {
 	}
 	feeds, err := sources(*check)
 	if err == nil {
-		err = validStatusAddr(env("RADAR_STATUS_ADDR"))
+		err = errors.Join(validStatusAddr(env("RADAR_STATUS_ADDR")), validAlarmURL(env("RADAR_NTFY_URL")))
 	}
 	if err != nil {
 		log.Print(err)

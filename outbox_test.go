@@ -123,7 +123,7 @@ func TestNotification(t *testing.T) {
 	p.links = []string{link + "?s=duet&e=web_menu#fragment"}
 	m := notification(*requireSignal(t, p), p.at.Add(1234*time.Millisecond))
 	want := [][]button{{{Text: "Buka pass", URL: link}, {Text: "Postingan asli", URL: p.url}}, feedbackButtons}
-	if !reflect.DeepEqual(m.Reply.Rows, want) || !m.Silent || m.Preview == nil || !m.Preview.Disabled {
+	if !reflect.DeepEqual(m.Reply.Rows, want) || m.Silent || m.Preview == nil || !m.Preview.Disabled {
 		t.Fatalf("unsafe buttons or message options: %+v", m)
 	}
 	if !strings.Contains(m.Text, "\n"+link+"\n") || strings.Contains(m.Text, "<untrusted>") {

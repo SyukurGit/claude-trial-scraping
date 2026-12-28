@@ -258,7 +258,7 @@ func TestSignalAgeBoundaries(t *testing.T) {
 		if it == nil {
 			t.Fatalf("rejected %s post aged %v", tc.source, tc.age)
 		}
-		if m := notification(*it, now); m.Silent != (tc.source == "Threads") || !strings.Contains(m.Text, tc.label+" lalu") {
+		if m := notification(*it, now); m.Silent || !strings.Contains(m.Text, tc.label+" lalu") {
 			t.Errorf("unexpected notification at %v: %+v", tc.age, m)
 		}
 		if candidate(p, p.at.Add(maxAge(p.source))) != nil {

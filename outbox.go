@@ -54,7 +54,14 @@ func (t *telegram) enqueue(it item) error {
 		t.reserved[key] = 1
 	}
 	t.pending = append(t.pending, &queuedAlert{Route: it.route, Source: it.source, URL: it.url, At: it.at, Keys: fresh.keys, Codes: fresh.codes})
-	return t.save()
+	if err := t.save(); err != nil {
+		return err
+	}
+	select {
+	case t.alarms <- *fresh:
+	default: // No alarm is set up, or more passes wait than anyone could open.
+	}
+	return nil
 }
 
 // Another source may have delivered part of this post while it was queued.
@@ -247,6 +254,6 @@ func notification(it item, now time.Time) message {
 	// Telegram confirms before it opens a button, but not a link in the text.
 	return message{
 		Text:  "🎟 " + passCard(it, now),
-		Reply: &markup{Rows: append(rows, feedbackButtons)}, Silent: contested(it.source), Preview: &preview{Disabled: true},
+		Reply: &markup{Rows: append(rows, feedbackButtons)}, Preview: &preview{Disabled: true},
 	}
 }

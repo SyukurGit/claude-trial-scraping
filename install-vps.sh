@@ -54,6 +54,8 @@ RADAR_FB_RSS=
 RADAR_FB_LINKS_RSS=
 # Opsional: URL ping healthchecks.io supaya lo dikabari kalau radar atau VPS mati.
 RADAR_PING_URL=
+# Opsional: alarm HP lewat aplikasi ntfy, bunyi walau HP senyap. Pakai topik acak minimal 16 karakter: https://ntfy.sh/TOPIK
+RADAR_NTFY_URL=
 # Opsional: halaman status read-only (tanpa token, URL, atau isi post) untuk tunnel lokal, contoh 127.0.0.1:8091.
 RADAR_STATUS_ADDR=
 # Opsional: key Weir Free untuk X (read:x).

@@ -195,6 +195,11 @@ func watch(ctx context.Context, feeds []source, tg *telegram) error {
 	if addr := env("RADAR_STATUS_ADDR"); addr != "" {
 		go serveStatus(ctx, addr, tg.board, feeds)
 	}
+	if endpoint := env("RADAR_NTFY_URL"); endpoint != "" {
+		alarms := make(chan item, 16)
+		tg.alarms = alarms
+		go ringAlarms(ctx, endpoint, alarms)
+	}
 	if tg.bot != "" {
 		var err error
 		tg.perf, err = loadPerformance(tg.path + "." + digest(fmt.Sprint(tg.chat))[:12] + ".performance")

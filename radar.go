@@ -34,12 +34,6 @@ func maxAge(platform string) time.Duration {
 	return alertAge
 }
 
-// contested platforms are watched by many other radars. Their passes are mostly
-// gone within seconds, so those alerts arrive without a sound.
-func contested(platform string) bool {
-	return platform == "X" || platform == "Threads" || platform == "Bluesky"
-}
-
 var (
 	socialDigits = regexp.MustCompile(`^[0-9]+$`)
 	wib          = time.FixedZone("WIB", 7*60*60)
