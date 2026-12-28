@@ -3,72 +3,12 @@ package main
 import (
 	"cmp"
 	"fmt"
-	"regexp"
+	"html"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
 )
-
-var (
-	discourseTopic = regexp.MustCompile(`^/t/(?:[\pL\pN_.-]+/)?[0-9]+(?:/[0-9]+)?/?$`)
-	nodeSeekTopic  = regexp.MustCompile(`^/post-[0-9]+(?:-[0-9]+)?/?$`)
-	v2Topic        = regexp.MustCompile(`^/t/[0-9]+/?$`)
-	publicMessage  = regexp.MustCompile(`^/(?:s/)?([A-Za-z][A-Za-z0-9_]{3,31})/([0-9]+)/?$`)
-	publicDomain   = regexp.MustCompile(`^(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,24}$`)
-)
-
-// Cards can only contribute text when the link is a topic, not a profile,
-// an external redirect, or a URL containing an unrelated hostname.
-func forumPost(raw string) string {
-	u := safeURL(raw)
-	if u == nil || strings.Contains(u.Path, "..") {
-		return ""
-	}
-	switch u.Host {
-	case "nodeloc.com", "nodeseek.com", "v2ex.com":
-		u.Host = "www." + u.Host
-	}
-	switch u.Host {
-	case "www.v2ex.com":
-		if !v2Topic.MatchString(u.Path) {
-			return ""
-		}
-	case "www.nodeseek.com":
-		if !nodeSeekTopic.MatchString(u.Path) {
-			return ""
-		}
-	case "linux.do", "www.nodeloc.com", "onehack.st":
-		if !discourseTopic.MatchString(u.Path) {
-			return ""
-		}
-	default:
-		return ""
-	}
-	return "https://" + u.Host + u.EscapedPath()
-}
-
-// Only known, canonical post URLs may become buttons. Other indexed sites
-// get a separate source with no allowed post hosts and no outbound requests.
-func communityPost(raw string) (string, string) {
-	u := indexedURL(raw)
-	if u == nil || len(u.Host) > 96 || !publicDomain.MatchString(u.Host) {
-		return "", ""
-	}
-	for _, kind := range [...]string{"Reddit", "Facebook", "Threads", "X"} {
-		if link := socialPermalink(kind, u); link != "" {
-			return kind, link
-		}
-	}
-	if u.Host == "t.me" {
-		if m := publicMessage.FindStringSubmatch(u.Path); m != nil {
-			return "Telegram", "https://t.me/" + m[1] + "/" + m[2]
-		}
-	}
-	if link := forumPost(u.String()); link != "" {
-		return "Komunitas", link
-	}
-	return "Indeks", "https://" + u.Host + u.EscapedPath()
-}
 
 type discovery struct {
 	Label string
@@ -82,6 +22,39 @@ var focusGroups = map[string]string{
 	"921168981090003":  "Claude Cowork Thailand",
 	"861108920047086":  "Claude AI & AI Agents Việt Nam",
 	"2403721346759140": "Claude VN",
+	"1108191221217612": "AI Game Dev Thailand",
+}
+
+// origin names the group, subreddit or account behind a post link. It is empty
+// when the link does not tell, as on X.
+func origin(source string, u *url.URL) string {
+	switch source {
+	case "Facebook":
+		if group, ok := strings.CutPrefix(u.Path, "/groups/"); ok {
+			id, _, _ := strings.Cut(group, "/")
+			return "Facebook · grup " + id
+		}
+	case "Threads":
+		if threadsPost.MatchString(u.Path) {
+			user, _, _ := strings.Cut(strings.TrimPrefix(u.Path, "/@"), "/")
+			return "Threads · " + strings.ToLower(user)
+		}
+	case "Reddit":
+		name, _, _ := strings.Cut(strings.TrimPrefix(u.Path, "/r/"), "/")
+		return "Reddit · r/" + name
+	case "note.com":
+		user, _, _ := strings.Cut(strings.TrimPrefix(u.Path, "/"), "/")
+		return "note · " + user
+	}
+	return ""
+}
+
+// groupName replaces the ID of a known Facebook group. The ranking keeps the ID.
+func groupName(origin string) string {
+	if id, ok := strings.CutPrefix(origin, "Facebook · grup "); ok && focusGroups[id] != "" {
+		return "Facebook · " + focusGroups[id]
+	}
+	return origin
 }
 
 func rankCommunities(rows []discovery) {
@@ -98,35 +71,14 @@ func (p *performance) discover(entry post, now time.Time, it *item, reason strin
 	if reason == "usia" {
 		it, reason = classify(entry, entry.at)
 	}
-	// An unknown host has no original-post button, but it is worth listing.
-	if reason != "" && !(reason == "url" && entry.source == "Indeks") {
+	if reason != "" {
 		return
 	}
 	u := safeURL(entry.url)
 	if u == nil {
 		return
 	}
-	var label string
-	switch entry.source {
-	case "Facebook":
-		if group, ok := strings.CutPrefix(u.Path, "/groups/"); ok {
-			id, _, _ := strings.Cut(group, "/")
-			label = "Facebook · grup " + id
-		}
-	case "Threads":
-		if threadsPost.MatchString(u.Path) {
-			user, _, _ := strings.Cut(strings.TrimPrefix(u.Path, "/@"), "/")
-			label = "Threads · " + strings.ToLower(user)
-		}
-	case "Reddit":
-		name, _, _ := strings.Cut(strings.TrimPrefix(u.Path, "/r/"), "/")
-		label = "Reddit · r/" + name
-	case "Telegram":
-		name, _, _ := strings.Cut(strings.TrimPrefix(u.Path, "/"), "/")
-		label = "Telegram · " + name
-	case "Indeks", "Komunitas":
-		label = strings.TrimPrefix(u.Host, "www.")
-	}
+	label := origin(entry.source, u)
 	if label == "" || len(label) > 96 {
 		return
 	}
@@ -163,42 +115,22 @@ func (p *performance) discover(entry post, now time.Time, it *item, reason strin
 	}
 }
 
-func (p *performance) communities() string {
+// communities lists where most distinct links were posted, one per line.
+func (p *performance) communities(limit int) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.prune(time.Now())
+	rankCommunities(p.Discoveries)
 	var b strings.Builder
-	b.WriteString("🏘 Komunitas · 7 hari terakhir\nTempat yang paling banyak memuat link unik, lalu yang terbaru (WIB). Belum tentu link-nya masih aktif.\n")
-	var ranked int
-	var sites []string
-	if p != nil {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		p.prune(time.Now())
-		rankCommunities(p.Discoveries)
-		for _, d := range p.Discoveries {
-			if len(d.Links) == 0 {
-				if !strings.Contains(d.Label, " ") {
-					sites = append(sites, d.Label)
-				}
-				continue
-			}
-			if ranked++; ranked > 20 {
-				continue
-			}
-			label := d.Label
-			if id, ok := strings.CutPrefix(label, "Facebook · grup "); ok && focusGroups[id] != "" {
-				label = "Facebook · " + focusGroups[id]
-			}
-			suffix := ""
-			if len(d.Links) == 64 {
-				suffix = "+"
-			}
-			fmt.Fprintf(&b, "\n%d. %s · %d%s link · %s", ranked, label, len(d.Links), suffix, d.At.In(wib).Format("02/01 15:04"))
+	for i, d := range p.Discoveries[:min(limit, len(p.Discoveries))] {
+		if len(d.Links) == 0 {
+			break
 		}
-	}
-	if ranked == 0 {
-		b.WriteString("\nBelum ada.")
-	}
-	if len(sites) > 0 {
-		fmt.Fprintf(&b, "\n\nSitus lain yang memuat link: %s", strings.Join(sites[:min(10, len(sites))], ", "))
+		suffix := ""
+		if len(d.Links) == 64 {
+			suffix = "+"
+		}
+		fmt.Fprintf(&b, "\n%d. %s: %d%s link", i+1, html.EscapeString(groupName(d.Label)), len(d.Links), suffix)
 	}
 	return b.String()
 }

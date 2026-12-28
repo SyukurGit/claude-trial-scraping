@@ -3,9 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"html"
 	"log"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -13,103 +13,21 @@ import (
 // The menu answers only the paired private chat. Other senders get no reply,
 // so strangers learn nothing about the radar from the bot.
 
-var feedbackButtons = []button{
-	{Text: "Berhasil", Data: "vote:ok"}, {Text: "Habis", Data: "vote:habis"},
-	{Text: "Palsu", Data: "vote:palsu"}, {Text: "Promo", Data: "vote:promo"},
-}
+var feedbackButtons = []button{{Text: "Berhasil", Data: "vote:ok"}, {Text: "Habis", Data: "vote:habis"}}
 
 var menuKeyboard = &markup{Rows: [][]button{
-	{{Text: "📊 Status", Data: "status"}, {Text: "📡 Sumber", Data: "sumber"}},
-	{{Text: "📈 Performa", Data: "performa"}, {Text: "🏘 Komunitas", Data: "komunitas"}},
-	{{Text: "🔎 Kode janggal", Data: "janggal"}, {Text: "🚫 Disaring", Data: "ditolak"}},
-	{{Text: "🔔 Tes notifikasi", Data: "tesnotif"}, {Text: "ℹ️ Cara kerja", Data: "cara"}},
-	manualSearch,
+	{{Text: "🎟 Pass terbaru", Data: "pass"}, {Text: "📡 Jalur", Data: "jalur"}},
+	{{Text: "📈 Performa", Data: "performa"}, {Text: "🔄 Perbarui", Data: "menu"}},
 }}
-
-var backButton = button{Text: "Menu utama", Data: "menu"}
-
-func refreshRow(data string) []button {
-	return []button{{Text: "Perbarui", Data: data}, backButton}
-}
 
 var botCommands = []struct {
 	Command     string `json:"command"`
 	Description string `json:"description"`
 }{
-	{"menu", "Menu utama dan pencarian manual"},
-	{"status", "Kesehatan radar, alert terkirim dan jalur terganggu"},
-	{"sumber", "Media yang dipantau, jadwal dan batasannya"},
-	{"performa", "Kode unik, jeda dan penilaian 7 hari terakhir"},
-	{"komunitas", "Grup dan akun yang paling sering memuat link"},
-	{"janggal", "Kode berformat tidak lazim, 24 jam terakhir"},
-	{"ditolak", "Postingan berkode yang disaring, 20 terakhir"},
-	{"tesnotif", "Kirim notifikasi tes 8 detik lagi"},
-	{"cara", "Apa yang dikirim dan apa yang dilewati"},
-}
-
-const howItWorks = `ℹ️ Cara kerja
-
-Dikirim: postingan yang memuat kode guest pass Claude.
-• link claude.ai/referral/KODE di teks, lampiran atau pratinjau
-• link yang ditulis terpisah, misalnya claude [.] ai / referral / KODE
-• kode berlabel, misalnya “kode referral: …”, di postingan tentang Claude
-
-Dilewati:
-• tawaran tanpa link atau kode
-• orang yang meminta pass, jual-beli, promo, syarat follow, dan pass yang ditandai habis. Cek hasil saringannya di /ditolak
-• postingan berumur 2,5 menit atau lebih. Khusus Facebook dan Reddit batasnya 5 menit
-• kode yang sudah dikirim dalam 24 jam terakhir
-• kode berformat tidak lazim, yang hanya muncul di /janggal
-
-Paling cepat: ketuk link di teks alert. Tombol Buka pass biasanya meminta konfirmasi dulu.
-
-Radar tidak membuka link dan tidak mengklaim pass, jadi pass di alert bisa saja sudah terpakai. Teks di dalam gambar tidak dibaca.
-
-Syarat resmi: pass hanya untuk orang yang belum pernah langganan atau trial produk Claude, termasuk lewat Team dan Enterprise, satu kali per orang. Trial 7 hari butuh metode pembayaran dan berlanjut menjadi Pro berbayar kalau tidak dibatalkan.
-
-Tekan Berhasil, Habis, Palsu atau Promo di alert supaya /performa tahu jalur mana yang berguna.`
-
-// A guide entry covers every route of one platform. When route is not
-// running, the page explains how to enable it.
-type mediaGuide struct{ name, about, route, enable string }
-
-// Use stable media names in callbacks: changing the feed order must not
-// redirect old buttons to another platform.
-var sourceGuide = []mediaGuide{
-	{"X", `Yahoo JP: pos berbahasa Jepang yang menautkan claude.ai/referral, biasanya terbaca di bawah 20 detik.
-Weir: semua bahasa, maksimal 5 hasil per cek, tiap menit selama kredit gratis cukup. Di jam ramai kapasitas gratisnya sering penuh, jadi banyak pos di luar Jepang yang terlewat.
-Akun dengan lebih dari 3 pos referral dalam 24 jam disaring.`, weirName, "RADAR_WEIR_KEY (izin read:x)"},
-	{"Reddit", "Redlisten: semua pos dan komentar publik yang memuat claude.ai/referral. Pos masuk dalam hitungan detik, komentar sekitar 40 detik. Komentar di thread guest pass mingguan r/claude bisa telat 3–18 menit.", redlistenName, "RADAR_REDLISTEN_SECRET"},
-	{"Threads", "Pencarian threads.com tanpa login, bergiliran “claude guest pass”, “claude referral” dan “claude invite”. Tiap cek berisi 20–30 pos campuran teratas dan terbaru. Meta kadang membatasi akses, lalu radar mencoba lagi sendiri.", "Threads (web)", ""},
-	{"Facebook", "Chrome yang login Facebook membuka grup pilihan dan membaca pos berumur di bawah 5 menit. Pos terbaru yang meminta atau membahas pass dibuka lagi tiap cek selama 2 jam untuk mencari link di komentarnya, satu pos sekali cek. Komentar di pos lain dan teks di gambar tidak dibaca. Halaman login atau checkpoint menghentikan jalur ini sampai akunnya dibereskan dan bot di-restart.", facebookName, "RADAR_FB_GROUPS, serta RADAR_FB_SOCKET (Chrome di VPS) atau RADAR_BOX_KEY (box Simular)"},
-	{"Telegram", "Pratinjau kanal publik di t.me/s: teks, link dan kartu forum. Grup privat dan komentar tidak dibaca.", "Telegram", "RADAR_TG_CHANNELS"},
-	{"Bluesky", "Live: semua pos baru lewat Jetstream sampai kuota harian habis.\nDomain dan teks: 100 pos terbaru yang menautkan claude.ai atau menyebut “claude”, tiap 30 detik saat live mati.", "Bluesky (live Zstd)", "RADAR_JETSTREAM_MIB_DAY di atas 0"},
-	{"Mastodon", "40 pos terbaru dengan tag #claude, #claudeai, #claudepro atau #claudecode yang terlihat di mastodon.social.", "", ""},
-	{"RSS/Atom", "Feed forum pilihan sendiri.", "RSS/Atom", "RADAR_FEEDS"},
-	{"Google Alerts", "Cuplikan postingan publik yang diindeks Google. Umur aslinya tidak diketahui, jadi tidak pernah menjadi alert. Gunanya menemukan komunitas baru di /komunitas.", "Google Alerts", "RADAR_FB_RSS, RADAR_FB_LINKS_RSS atau RADAR_DISCOVERY_RSS"},
-}
-
-// Google Alerts routes carry a platform name too, but share one guide entry.
-func sameSource(kind, name string) bool {
-	if strings.HasSuffix(name, alertSuffix) {
-		return kind == "Google Alerts"
-	}
-	return name == kind || strings.HasPrefix(name, kind+" ")
-}
-
-func configured(feeds []source, kind string) bool {
-	return slices.ContainsFunc(feeds, func(f source) bool { return sameSource(kind, f.name) })
-}
-
-// Sent before the first scan. Configuration is not proof of connectivity.
-func menuText(feeds []source) string {
-	var on []string
-	for _, g := range sourceGuide {
-		if configured(feeds, g.name) {
-			on = append(on, g.name)
-		}
-	}
-	return fmt.Sprintf("🛰 Claude Radar\n\nMemantau %d jalur: %s.\n\nAlert dikirim hanya untuk postingan yang memuat link atau kode guest pass Claude. Klaim tetap manual.", len(feeds), strings.Join(on, ", "))
+	{"menu", "Ringkasan radar"},
+	{"pass", "10 pass terbaru dan asalnya"},
+	{"jalur", "Status semua jalur"},
+	{"performa", "Hasil 7 hari terakhir"},
 }
 
 // commands long-polls the bot for menu requests until ctx ends. Telegram allows
@@ -194,42 +112,21 @@ func (t *telegram) handle(ctx context.Context, u *telegramUpdate, feeds []source
 		choice = strings.ToLower(strings.TrimPrefix(word, "/"))
 	}
 	var text string
-	keyboard := &markup{Rows: [][]button{refreshRow(choice)}}
+	keyboard := &markup{Rows: [][]button{{{Text: "🔄 Perbarui", Data: choice}, {Text: "‹ Menu", Data: "menu"}}}}
 	switch choice {
-	case "tesnotif":
-		t.testNotification(ctx)
-		return
-	case "status":
-		text = t.statusText(ctx, feeds)
-	case "sumber":
-		text, keyboard = t.sourcesText(feeds)
+	case "pass":
+		text = t.passText()
+	case "jalur":
+		text = t.routesText(feeds)
 	case "performa":
-		text = t.perf.report(feeds)
-	case "komunitas":
-		text = t.perf.communities()
-	case "janggal":
-		text = t.review.text(time.Now())
-	case "ditolak":
-		text = t.review.droppedText()
-	case "cara":
-		text, keyboard = howItWorks, &markup{Rows: [][]button{{backButton}}}
-	default:
-		if name, ok := strings.CutPrefix(choice, "media:"); ok {
-			text = t.mediaText(feeds, name)
-			keyboard = &markup{Rows: [][]button{
-				{{Text: "Perbarui", Data: choice}, {Text: "Semua sumber", Data: "sumber"}},
-				{backButton},
-			}}
-		}
-		if text == "" {
-			text, keyboard = menuText(feeds), menuKeyboard
-		}
+		text = t.perf.report()
+	default: // Also the buttons of menus sent by older versions.
+		text, keyboard = t.menuText(), menuKeyboard
 	}
-	text = clip(text)
-	msg := message{ChatID: t.chat, Text: text, Reply: keyboard, Preview: &preview{Disabled: true}, Protect: true}
+	msg := message{ChatID: t.chat, Text: clip(text), Mode: "HTML", Reply: keyboard, Preview: &preview{Disabled: true}}
 	var err error
 	if cb := u.Callback; cb != nil {
-		if cb.Message.Text == text {
+		if plain, _ := htmlContent(msg.Text); cb.Message.Text == plain {
 			return // Telegram rejects an unchanged edit.
 		}
 		edit := struct {
@@ -269,258 +166,163 @@ func (t *telegram) markVote(ctx context.Context, messageID int64, reply markup, 
 	}
 }
 
-// testNotification sends a new message even for button taps: editing the menu
-// does not exercise push notifications. Tests stay out of the pass statistics.
-func (t *telegram) testNotification(ctx context.Context) {
-	const delay = 8 * time.Second
-	now := time.Now()
-	if now.Before(t.nextTest) {
-		return
-	}
-	t.nextTest = now.Add(delay)
-	go func() {
-		if !wait(ctx, delay) {
-			return
-		}
-		msg := message{Text: "🔔 Tes notifikasi Claude Radar, bukan guest pass.\nKalau tidak bunyi, cek mute chat ini, izin notifikasi Telegram, dan mode Jangan Ganggu di HP.", Protect: true}
-		if _, err := t.send(ctx, msg); err != nil && ctx.Err() == nil {
-			log.Printf("Telegram tes notifikasi: %v", err)
-		}
-	}()
-}
-
-// clip keeps a page within Telegram's 4096-character limit.
+// clip keeps a page within Telegram's 4096-character limit. It cuts between
+// lines: pages close every tag on the line that opens it.
 func clip(text string) string {
-	if len(text) > 4000 {
-		if r := []rune(text); len(r) > 4000 {
-			return string(r[:4000]) + "…"
-		}
+	r := []rune(text)
+	if len(r) <= 4000 {
+		return text
 	}
-	return text
+	cut := string(r[:4000])
+	return cut[:max(0, strings.LastIndexByte(cut, '\n'))] + "\n…"
 }
 
-func (t *telegram) statusText(ctx context.Context, feeds []source) string {
-	started := time.Now()
-	ping := "gagal"
-	var me struct{}
-	if err := t.call(ctx, "getMe", struct{}{}, &me); err == nil {
-		ping = fmt.Sprintf("%d ms", time.Since(started).Milliseconds())
-	}
+// heading carries the time, so a refresh visibly changes the page.
+func heading(icon, title string) string {
+	return fmt.Sprintf("%s <b>%s</b> · %s WIB", icon, title, time.Now().In(wib).Format("15:04"))
+}
+
+func (t *telegram) menuText() string {
 	v := t.board.view()
-	var online, connecting int
-	var trouble strings.Builder
+	var active int
+	var issues strings.Builder
 	for i, s := range v.sources {
-		switch s.State {
-		case "ok":
-			online++
+		switch {
+		case s.State == "ok":
+			active++
 			if s.quiet {
-				fmt.Fprintf(&trouble, "\n⚠️ %s: sepi lebih dari 24 jam, postingan terakhir %s", v.names[i], ago(s.Newest))
+				fmt.Fprintf(&issues, "\n🟡 %s: tidak ada pos baru 24 jam", html.EscapeString(routeLabel(v.names[i])))
 			}
-		case "menyambung":
-			connecting++
-		default:
-			fmt.Fprintf(&trouble, "\n%s %s: %s", stateIcon(s.State), v.names[i], connectionInfo(feeds[i], s))
+		case s.State != "menyambung" && !s.check.full():
+			fmt.Fprintf(&issues, "\n%s %s: %s", stateIcon(s.State), html.EscapeString(routeLabel(v.names[i])), trouble(s))
 		}
 	}
-	health := "✅ Radar normal"
-	switch t.board.health() {
-	case "degraded":
-		health = "⚠️ Sebagian jalur terganggu"
-	case "down":
-		health = "⛔ Radar terganggu"
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "📊 Status · %s WIB\n\n%s · aktif %s\nJalur: %d/%d berjalan", time.Now().In(wib).Format("15:04:05"), health, span(time.Since(v.started)), online, len(v.sources))
-	if connecting > 0 {
-		fmt.Fprintf(&b, " · %d menyambung", connecting)
-	}
-	fmt.Fprintf(&b, "\nAlert terkirim: %d", v.alerts)
-	if v.alerts > 0 {
-		fmt.Fprintf(&b, ", terakhir %s", ago(v.lastAlert))
-	}
-	fmt.Fprintf(&b, "\nAntrean: %d", v.pending)
 	if v.retrying > 0 {
-		fmt.Fprintf(&b, " · %d dicoba ulang", v.retrying)
+		fmt.Fprintf(&issues, "\n🔴 %d pass menunggu Telegram", v.retrying)
 	}
-	if v.dropped > 0 {
-		fmt.Fprintf(&b, "\nGagal terkirim: %d", v.dropped)
+	health := "🟢 Normal"
+	if t.board.health() == "down" {
+		health = "🔴 Terganggu"
+	} else if issues.Len() > 0 {
+		health = "🟡 Perlu dicek"
 	}
-	fmt.Fprintf(&b, "\nTelegram: %s", ping)
-	for _, feed := range feeds {
-		if feed.quota != nil {
-			used, limit := feed.quota()
-			fmt.Fprintf(&b, "\nKuota Bluesky live: %d/%d MiB, reset 07.00 WIB", used>>20, limit>>20)
-		}
+	now := time.Now().In(wib)
+	year, month, day := now.Date()
+	today, _ := t.perf.tally(time.Date(year, month, day, 0, 0, 0, 0, wib))
+	week, votes := t.perf.tally(time.Time{})
+	var b strings.Builder
+	b.WriteString(heading("🛰", "Claude Radar"))
+	fmt.Fprintf(&b, "\n%s · %d/%d jalur aktif", health, active, len(v.sources))
+	fmt.Fprintf(&b, "\n\n<b>Hari ini</b>  %d alert", today)
+	fmt.Fprintf(&b, "\n<b>7 hari</b>  %d alert · %d berhasil · %d habis", week, votes[0], votes[1])
+	if rows := t.passes.list(); len(rows) > 0 {
+		b.WriteString("\n\n<b>Terakhir</b>\n" + passCard(rows[0].item(), now))
 	}
-	if trouble.Len() > 0 {
-		b.WriteString("\n\nSedang terganggu:")
-		b.WriteString(trouble.String())
+	if issues.Len() > 0 {
+		b.WriteString("\n\n<b>Perlu dicek</b>" + issues.String())
 	}
 	return b.String()
 }
 
-func (t *telegram) sourcesText(feeds []source) (string, *markup) {
+func (t *telegram) routesText(feeds []source) string {
 	v := t.board.view()
-	var b strings.Builder
-	fmt.Fprintf(&b, "📡 Sumber · %d jalur\n", len(feeds))
-	var buttons []button
-	for _, g := range sourceGuide {
-		buttons = append(buttons, button{Text: g.name, Data: "media:" + g.name})
-		var total, online int
-		icon := "✅"
-		for i, f := range feeds {
-			if !sameSource(g.name, f.name) {
-				continue
-			}
-			total++
-			if state := v.sources[i].State; state == "ok" {
-				online++
-			} else if icon == "✅" || icon == "🔄" {
-				icon = stateIcon(state)
-			}
-		}
-		switch {
-		case total == 0:
-			fmt.Fprintf(&b, "\n▫️ %s · belum aktif", g.name)
-		case online < total:
-			fmt.Fprintf(&b, "\n%s %s · %d/%d berjalan", icon, g.name, online, total)
-		case total == 1:
-			fmt.Fprintf(&b, "\n%s %s", icon, g.name)
-		default:
-			fmt.Fprintf(&b, "\n%s %s · %d jalur", icon, g.name, total)
-		}
-	}
-	b.WriteString("\n\nPilih media untuk melihat jadwal, hasil dan batasannya.")
-	rows := slices.Collect(slices.Chunk(buttons, 3))
-	return b.String(), &markup{Rows: append(rows, refreshRow("sumber"))}
-}
-
-func (t *telegram) mediaText(feeds []source, name string) string {
-	i := slices.IndexFunc(sourceGuide, func(g mediaGuide) bool { return g.name == name })
-	if i < 0 {
-		return ""
-	}
-	g := sourceGuide[i]
-	v := t.board.view()
-	var b strings.Builder
-	fmt.Fprintf(&b, "📡 %s\n\n", name)
+	var active int
+	var groups [3]string // With a sound, without one, and routes that never alert.
 	for i, f := range feeds {
-		if !sameSource(name, f.name) {
-			continue
-		}
 		s := v.sources[i]
-		fmt.Fprintf(&b, "%s %s · %s\n", stateIcon(s.State), f.name, every(t.board.interval(f)))
-		if s.Scanned > 0 {
-			fmt.Fprintf(&b, "~%s pos baru · %d alert · terbaru %s\n", thousands(s.Fresh), s.Delivered, ago(s.Newest))
+		platform, _, _ := strings.Cut(f.name, " ")
+		group := 0
+		switch {
+		case strings.HasSuffix(f.name, alertSuffix):
+			group = 2
+		case contested(platform):
+			group = 1
 		}
-		b.WriteString(connectionInfo(f, s))
-		if s.Failures > 0 {
-			fmt.Fprintf(&b, " · %dx gagal sejak mulai", s.Failures)
+		detail := trouble(s)
+		if s.State == "ok" {
+			active++
+			detail = "real-time"
+			if every := t.board.interval(f); every > 0 {
+				detail = "tiap " + span(every)
+			}
+			if f.quota != nil {
+				used, limit := f.quota()
+				detail += fmt.Sprintf(" · kuota %d%%", 100*used/max(limit, 1))
+			}
 		}
-		b.WriteString("\n\n")
+		groups[group] += fmt.Sprintf("\n%s <b>%s</b>  %s", stateIcon(s.State), html.EscapeString(routeLabel(f.name)), detail)
 	}
-	b.WriteString(g.about)
-	if g.route != "" && !configured(feeds, g.route) {
-		fmt.Fprintf(&b, "\n\n%s belum aktif.", g.route)
-		if g.enable != "" {
-			fmt.Fprintf(&b, " Isi %s di env VPS lalu restart bot. Jangan kirim token ke chat.", g.enable)
+	var b strings.Builder
+	b.WriteString(heading("📡", "Jalur"))
+	fmt.Fprintf(&b, "\n%d/%d aktif", active, len(feeds))
+	for i, title := range [...]string{"🔔 Berbunyi", "🔕 Tanpa suara", "🧭 Pencari grup baru"} {
+		if groups[i] != "" {
+			b.WriteString("\n\n" + title + groups[i])
 		}
 	}
+	fmt.Fprintf(&b, "\n\n<i>Umur pos maksimal %s. Facebook dan Reddit %s, note %s.</i>", span(alertAge), span(slowAlertAge), span(noteAlertAge))
 	return b.String()
 }
 
-func connectionInfo(f source, s sourceStatus) string {
+// trouble says why a route is not running, in a few words.
+func trouble(s sourceStatus) string {
 	switch s.State {
-	case "ok":
-		if f.interval == 0 {
-			return "Pos terakhir masuk: " + ago(s.lastPost)
-		}
-		return fmt.Sprintf("Sukses %s · proses cek %d ms", ago(s.LastOK), s.check.elapsed.Milliseconds())
-	case "gagal", "berhenti":
-		reason := s.State
-		if s.check.usage {
-			reason = "cek kuota Weir gagal"
-		}
-		switch {
-		case s.check.full():
-			reason = "kapasitas gratis Weir sedang penuh"
-		case s.check.timeout:
-			reason += " (timeout)"
-		case s.check.code != 0:
-			detail := fmt.Sprintf("HTTP %d", s.check.code)
-			switch s.check.code {
-			case 429:
-				detail += ", dibatasi"
-			case 503:
-				detail += ", layanan tidak tersedia"
-			}
-			if s.check.reason != "" {
-				detail += ", " + s.check.reason
-			}
-			reason += " (" + detail + ")"
-		}
-		if s.State == "berhenti" {
-			return reason + " · cek akses lalu restart"
-		}
-		retry := "sedang mencoba ulang"
-		if left := time.Until(s.check.retryAt); left > 0 {
-			retry = "coba lagi dalam " + span(left)
-		}
-		return fmt.Sprintf("%s sejak %s · %s", reason, ago(s.Since), retry)
+	case "menyambung":
+		return "menyambung"
 	case "jeda kuota":
-		return "kuota habis · lanjut 07.00 WIB"
+		return "kuota habis, lanjut 07.00 WIB"
 	}
-	return "Menunggu data pertama"
+	reason := "tidak merespons"
+	switch {
+	case s.check.full():
+		reason = "kapasitas gratis penuh"
+	case s.check.timeout:
+		reason = "waktu habis"
+	case s.check.code == 429:
+		reason = "dibatasi sementara"
+	case s.check.code != 0:
+		reason = strings.TrimSpace(fmt.Sprintf("HTTP %d %s", s.check.code, s.check.reason))
+	}
+	if s.check.usage {
+		reason = "cek kuota gagal, " + reason
+	}
+	if s.State == "berhenti" {
+		return reason + ", perlu restart"
+	}
+	if left := time.Until(s.check.retryAt); left > 0 {
+		reason += ", coba lagi " + span(left)
+	}
+	return reason
 }
 
 func stateIcon(state string) string {
 	switch state {
 	case "ok":
-		return "✅"
-	case "gagal":
-		return "⚠️"
+		return "🟢"
 	case "berhenti":
-		return "⛔"
-	case "jeda kuota":
-		return "⏸"
+		return "🔴"
+	case "menyambung":
+		return "⚪"
 	}
-	return "🔄"
-}
-
-func every(d time.Duration) string {
-	if d == 0 {
-		return "real-time"
-	}
-	return "tiap " + span(d)
+	return "🟡"
 }
 
 // span renders a duration in at most two short Indonesian units.
 func span(d time.Duration) string {
 	s := int64(max(d, 0).Round(time.Second) / time.Second)
+	two := func(n int64, unit string, rest int64, small string) string {
+		if rest == 0 {
+			return fmt.Sprintf("%d %s", n, unit)
+		}
+		return fmt.Sprintf("%d %s %d %s", n, unit, rest, small)
+	}
 	switch {
 	case s < 60:
 		return fmt.Sprintf("%d dtk", s)
-	case s < 3600 && s%60 == 0:
-		return fmt.Sprintf("%d mnt", s/60)
 	case s < 3600:
-		return fmt.Sprintf("%d mnt %d dtk", s/60, s%60)
+		return two(s/60, "mnt", s%60, "dtk")
 	case s < 86400:
-		return fmt.Sprintf("%d jam %d mnt", s/3600, s%3600/60)
+		return two(s/3600, "jam", s%3600/60, "mnt")
 	}
-	return fmt.Sprintf("%d hari %d jam", s/86400, s%86400/3600)
-}
-
-func ago(t time.Time) string {
-	if t.IsZero() {
-		return "belum ada"
-	}
-	return span(time.Since(t)) + " lalu"
-}
-
-func thousands(n int64) string {
-	s := strconv.FormatInt(n, 10)
-	for i := len(s) - 3; i > 0; i -= 3 {
-		s = s[:i] + "." + s[i:]
-	}
-	return s
+	return two(s/86400, "hari", s%86400/3600, "jam")
 }

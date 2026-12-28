@@ -159,10 +159,6 @@ func request(ctx context.Context, method, endpoint string, headers http.Header, 
 	})
 }
 
-func getJSON(ctx context.Context, endpoint string, dst any) error {
-	return request(ctx, http.MethodGet, endpoint, nil, nil, dst)
-}
-
 func postJSON(ctx context.Context, endpoint string, headers http.Header, body, dst any) error {
 	data, err := json.Marshal(body)
 	if err != nil {

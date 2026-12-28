@@ -1,14 +1,9 @@
 package main
 
 import (
-	"context"
-	"errors"
 	"regexp"
-	"strings"
 	"time"
 )
-
-const searchURL = "https://api.bsky.app/xrpc/app.bsky.feed.searchPosts?sort=latest&limit=100&q="
 
 var (
 	profileDID = regexp.MustCompile(`^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$`)
@@ -60,33 +55,4 @@ func blueskyPost(did, key string, at time.Time, record *bskyRecord) post {
 		p.url = "https://bsky.app/profile/" + did + "/post/" + key
 	}
 	return p
-}
-
-// AppView rejects a since filter on domain searches. candidate checks the
-// post's original createdAt locally, not the time it appeared in the index.
-func blueskySearch(name, query string) source {
-	return source{name: name, interval: time.Minute, run: func(ctx context.Context, emit func(post)) error {
-		var result struct {
-			Posts []struct {
-				URI    string
-				Record *bskyRecord
-			}
-		}
-		if err := getJSON(ctx, searchURL+query, &result); err != nil {
-			return err
-		}
-		if result.Posts == nil {
-			return errors.New("indeks Bluesky tidak sesuai")
-		}
-		for _, hit := range result.Posts {
-			uri, ok := strings.CutPrefix(hit.URI, "at://")
-			if !ok || hit.Record == nil {
-				continue
-			}
-			if did, key, ok := strings.Cut(uri, "/app.bsky.feed.post/"); ok {
-				emit(blueskyPost(did, key, time.Time{}, hit.Record))
-			}
-		}
-		return nil
-	}}
 }

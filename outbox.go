@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"slices"
-	"strings"
 	"time"
 )
 
@@ -150,6 +149,7 @@ func (t *telegram) finish(q *queuedAlert, messageID int64, err error) error {
 		for _, key := range q.Keys {
 			t.seen[key] = now.UnixMilli()
 		}
+		t.passes.add(sentPass{ID: messageID, Route: q.Route, Source: q.Source, URL: q.URL, At: q.At, Codes: q.Codes})
 	}
 	if i := slices.Index(t.pending, q); i >= 0 {
 		t.remove(i)
@@ -233,28 +233,20 @@ func (t *telegram) deliver(ctx context.Context, input <-chan item) error {
 }
 
 func notification(it item, now time.Time) message {
-	elapsed, unit := max(now.Sub(it.at), 0)/time.Second, "dtk"
-	if elapsed >= 120 {
-		elapsed, unit = elapsed/60, "mnt"
-	}
-	// Rebuild from the validated code, never from the raw referral URL.
-	links := make([]string, len(it.codes))
-	for i, code := range it.codes {
-		links[i] = "https://claude.ai/referral/" + code
-	}
-	n := min(5, len(links))
-	rows := make([][]button, 0, n+2)
-	for i, link := range links[:n] {
-		label := "Buka pass"
-		if n > 1 {
-			label = fmt.Sprintf("Buka pass %d", i+1)
+	var rows [][]button
+	original := button{Text: "Postingan asli", URL: it.url}
+	if len(it.codes) == 1 {
+		rows = append(rows, []button{{Text: "Buka pass", URL: "https://claude.ai/referral/" + it.codes[0]}, original})
+	} else {
+		var passes []button
+		for i, code := range it.codes[:min(6, len(it.codes))] {
+			passes = append(passes, button{Text: fmt.Sprintf("Pass %d", i+1), URL: "https://claude.ai/referral/" + code})
 		}
-		rows = append(rows, []button{{Text: label, URL: link}})
+		rows = append(slices.Collect(slices.Chunk(passes, 3)), []button{original})
 	}
-	rows = append(rows, []button{{Text: "Buka postingan asli", URL: it.url}}, feedbackButtons)
 	// Telegram confirms before it opens a button, but not a link in the text.
 	return message{
-		Text:  fmt.Sprintf("🎟 Guest pass Claude · %s · %d %s lalu\n%s\nBelum dicek, bisa jadi sudah terpakai.", it.source, elapsed, unit, strings.Join(links, "\n")),
-		Reply: &markup{Rows: rows}, Preview: &preview{Disabled: true},
+		Text:  "🎟 " + passCard(it, now),
+		Reply: &markup{Rows: append(rows, feedbackButtons)}, Silent: contested(it.source), Preview: &preview{Disabled: true},
 	}
 }

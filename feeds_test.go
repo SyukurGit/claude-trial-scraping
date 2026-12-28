@@ -119,7 +119,6 @@ func TestSocialGoogleAlertDestinations(t *testing.T) {
 func TestSocialMetaSeparateFeeds(t *testing.T) {
 	const prefix = "https://www.google.com/alerts/feeds/12/"
 	t.Setenv("RADAR_FEEDS", "")
-	t.Setenv("RADAR_DISCOVERY_RSS", "")
 	const target = "https://m.facebook.com/groups/1745892855948687/?multi_permalinks=123&ref=share"
 	const expected = "https://www.facebook.com/groups/1745892855948687/posts/123/"
 	for i, key := range []string{"RADAR_FB_RSS", "RADAR_FB_LINKS_RSS"} {
@@ -146,9 +145,5 @@ func TestSocialMetaSeparateFeeds(t *testing.T) {
 	}
 	if len(seen) != 2 || alertPermalink("Facebook", strings.Replace(target, "123", "123,456", 1)) != "" {
 		t.Fatalf("merged feeds or accepted ambiguous group post: %v", seen)
-	}
-	tg := &telegram{board: newStatusBoard(feeds)}
-	if panel := tg.mediaText(feeds, "Google Alerts"); !strings.Contains(panel, "Facebook"+alertSuffix) || !strings.Contains(panel, "Facebook link grup"+alertSuffix) {
-		t.Fatal(panel)
 	}
 }

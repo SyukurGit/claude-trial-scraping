@@ -17,13 +17,9 @@ import (
 func sources(check bool) ([]source, error) {
 	feeds := []source{
 		{name: yahooName, interval: 5 * time.Second, run: yahooRealtime()},
-		// Meta answered 429 after about 1,400 searches in 12 hours at 30s.
-		{name: "Threads (web)", interval: 2 * time.Minute, run: threadsWeb()},
-		{name: "Mastodon", interval: time.Minute, run: mastodon},
-		// These scans stay independent so either can cover a dropped stream,
-		// a daily budget pause, or a late index entry missed by the other.
-		blueskySearch("Bluesky (domain)", "*&domain=claude.ai"),
-		blueskySearch("Bluesky (teks)", "claude"),
+		// Meta answered 429 after about 1,400 searches in 12 hours; this is half that pace.
+		{name: "Threads (web)", interval: time.Minute, run: threadsWeb()},
+		noteSource(),
 	}
 	live, err := liveSource(check)
 	if err != nil {
@@ -49,15 +45,11 @@ func sources(check bool) ([]source, error) {
 		}
 		feeds = append(feeds, redlistenSource(secret))
 	}
-	channels, err := channelSources()
-	if err != nil {
-		return nil, err
-	}
 	forums, err := feedSources()
 	if err != nil {
 		return nil, err
 	}
-	return append(append(feeds, channels...), forums...), nil
+	return append(feeds, forums...), nil
 }
 
 func checkFeeds(ctx context.Context, feeds []source) error {

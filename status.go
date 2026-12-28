@@ -24,9 +24,8 @@ const quietAfter = 24 * time.Hour
 // Names safe to publish as-is. Others may embed a Facebook page ID or a private
 // RSS host, so the status page shows only their kind and position.
 var publicSources = map[string]bool{
-	"Bluesky (live Zstd)": true, "Bluesky (domain)": true, "Bluesky (teks)": true,
-	"Mastodon": true, weirName: true, yahooName: true, redlistenName: true,
-	"Threads (web)": true, facebookName: true,
+	"Bluesky (live Zstd)": true, "Threads (web)": true, facebookName: true,
+	weirName: true, yahooName: true, redlistenName: true, noteName: true,
 }
 
 func publicSource(name string) bool {
@@ -43,7 +42,6 @@ func publicSource(name string) bool {
 
 // Private connection diagnostics. Never retain error strings or request URLs.
 type checkInfo struct {
-	elapsed time.Duration
 	code    int
 	reason  string // Validated provider code such as free_capacity.
 	retryAt time.Time
@@ -200,18 +198,10 @@ func (b *statusBoard) interval(feed source) time.Duration {
 	if feed.pollDelay != nil {
 		return feed.pollDelay()
 	}
-	if feed.name == "Bluesky (domain)" || feed.name == "Bluesky (teks)" {
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		live := b.sources["Bluesky (live Zstd)"]
-		if live == nil || live.State != "ok" {
-			return 30 * time.Second
-		}
-	}
 	return feed.interval
 }
 
-// A single flaky provider belongs in /status, not in the pass inbox.
+// A single flaky provider belongs in /menu, not in the pass inbox.
 // Wait for every route to be unavailable for a full outage window.
 func (b *statusBoard) coverage() (online, outage bool) {
 	b.mu.Lock()

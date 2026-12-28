@@ -89,7 +89,7 @@ func TestMonitorPartialWeirOutage(t *testing.T) {
 			}
 		}
 		v := tg.board.view()
-		detail := connectionInfo(feed, v.sources[0])
+		detail := trouble(v.sources[0])
 		if tg.board.health() != "degraded" || v.sources[1].State != "ok" || !strings.Contains(detail, "503") || !strings.Contains(detail, "kuota") || !strings.Contains(detail, "internal_error") {
 			t.Fatalf("partial outage must stay visible: %+v, %s", v, detail)
 		}
@@ -159,26 +159,6 @@ func TestMonitorDropsPostsTooOldToAlert(t *testing.T) {
 	}
 }
 
-func TestMonitorListsPostsDroppedForWording(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	feed := source{name: yahooName, interval: time.Second}
-	feed.run = func(_ context.Context, emit func(post)) error {
-		p := post{source: "X", url: "https://x.com/i/status/1", at: time.Now(), text: "Jual claude.ai/referral/NS6KRleuZQ"}
-		emit(p)
-		emit(p)
-		p.url, p.text = "https://x.com/i/status/2", "Claude itu bagus"
-		emit(p)
-		cancel()
-		return nil
-	}
-	tg := &telegram{logOnly: true, board: newStatusBoard([]source{feed})}
-	monitor(ctx, feed, tg, nil)
-	if text := tg.review.droppedText(); strings.Count(text, "status/1") != 1 || !strings.Contains(text, "X · habis") || strings.Contains(text, "status/2") {
-		t.Fatalf("want only the filtered post with a code, once: %s", text)
-	}
-}
-
 func TestCoverageWarnsOnceAboutQuietRoutesAndOddCodes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -192,17 +172,17 @@ func TestCoverageWarnsOnceAboutQuietRoutesAndOddCodes(t *testing.T) {
 			notices = append(notices, msg.Text)
 			return 200, `{"ok":true,"result":{"chat":{"type":"private","id":23},"message_id":1}}`
 		})
-		feeds := []source{{name: redlistenName}, {name: yahooName}, {name: "Mastodon"}}
+		feeds := []source{{name: redlistenName}, {name: yahooName}, {name: "Threads (web)"}}
 		tg := &telegram{endpoint: "https://api.telegram.org/bot42:test/", chat: 23, board: newStatusBoard(feeds)}
 		for _, feed := range feeds {
 			tg.board.set(feed.name, "ok", checkInfo{})
 		}
-		go tg.watchCoverage(ctx, feeds)
+		go tg.watchCoverage(ctx)
 		time.Sleep(12 * time.Hour)
 		tg.board.scan(yahooName, 1, time.Now(), false)
 		time.Sleep(13 * time.Hour)
 		synctest.Wait()
-		if len(notices) != 1 || !strings.Contains(notices[0], redlistenName) || tg.board.health() != "degraded" {
+		if len(notices) != 1 || !strings.Contains(notices[0], routeLabel(redlistenName)) || tg.board.health() != "degraded" {
 			t.Fatalf("want one warning about the quiet webhook: %q", notices)
 		}
 		tg.board.scan(redlistenName, 2, time.Now(), true)
@@ -223,7 +203,7 @@ func TestCoverageWarnsOnceAboutQuietRoutesAndOddCodes(t *testing.T) {
 		}
 		time.Sleep(time.Hour)
 		synctest.Wait()
-		if len(notices) != 2 || !strings.Contains(notices[1], "/janggal") {
+		if len(notices) != 2 || !strings.Contains(notices[1], " · l\n") {
 			t.Fatalf("want one warning about odd codes: %q", notices)
 		}
 	})
@@ -262,7 +242,7 @@ func TestWeirRefusalRetriesWhenCapacityReturns(t *testing.T) {
 			}
 		}
 		s := tg.board.view().sources[0]
-		if detail := connectionInfo(feed, s); !strings.Contains(detail, "kapasitas gratis Weir sedang penuh") || s.Failures != 0 {
+		if detail := trouble(s); !strings.Contains(detail, "kapasitas gratis penuh") || s.Failures != 0 {
 			t.Fatalf("a full window looked like a broken route: %s, %d failures", detail, s.Failures)
 		}
 	})
@@ -278,8 +258,8 @@ func TestHeartbeatWaitsAndPausesWhileDown(t *testing.T) {
 			pings <- time.Since(start)
 			return 200, "OK"
 		})
-		b := newStatusBoard([]source{{name: "Mastodon"}})
-		b.set("Mastodon", "ok", checkInfo{})
+		b := newStatusBoard([]source{{name: "Threads (web)"}})
+		b.set("Threads (web)", "ok", checkInfo{})
 		b.queueState([]*queuedAlert{{Attempts: 1}})
 		go heartbeat(ctx, "https://hc-ping.com/test", b)
 		time.Sleep(7 * time.Minute)
@@ -303,7 +283,7 @@ func TestMonitorRefusedAccess(t *testing.T) {
 			defer cancel()
 			start := time.Now()
 			n := 0
-			feed := source{name: "Mastodon", interval: time.Minute, keyed: tc.keyed, run: func(context.Context, func(post)) error {
+			feed := source{name: "Threads (web)", interval: time.Minute, keyed: tc.keyed, run: func(context.Context, func(post)) error {
 				n++
 				switch n {
 				case 1:

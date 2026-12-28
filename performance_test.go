@@ -21,30 +21,26 @@ func TestPerformanceReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	feeds := []source{{name: "A"}, {name: "B"}}
 	entry := post{url: "https://example.org/1"}
 	for _, reason := range []string{"", "", "usia", "iklan", "habis", "minta", "pola", "url"} {
-		p.observe("A", postHash(entry.url), reason)
+		p.observe("C", postHash(entry.url), reason)
 	}
 	p.delivered("A", []string{digest("one"), digest("two")}, 500*time.Millisecond, 10)
 	p.delivered("A", []string{digest("one")}, 1500*time.Millisecond, 11)
 	p.delivered("B", []string{digest("one"), digest("three")}, time.Minute, 12)
 	p.delivered("B", []string{digest("four")}, time.Second, 12)
-	text := p.report(feeds)
-	for _, want := range []string{"3 alert · 3 kode unik", "≤30 dtk 2 · ≤3 mnt 1 · lebih lama 0", "iklan 1 · habis 1 · minta 1", "1. A · 2 kode unik\n~1 pos unik · median 2 dtk", "2. B · 1 kode unik"} {
+	text := p.report()
+	for _, want := range []string{"3 alert</b> · 3 kode unik", "0 berhasil · 0 habis · 3 belum dinilai", "Masuk median 2 dtk", "1. A: 2 kode · 2 dtk\n2. B: 1 kode · 1 mnt"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %q in %q", want, text)
 		}
 	}
+	if strings.Contains(text, "3. ") {
+		t.Fatal("ranked a route without a pass: " + text)
+	}
 	p.feedback(12, "ok")
-	if text = p.report(feeds); !strings.Contains(text, "1. B · 1 kode unik") {
+	if text = p.report(); !strings.Contains(text, "1. B: 1 kode · 1 mnt · 1 berhasil") {
 		t.Fatal(text)
-	}
-	for i := range 600 {
-		feeds = append(feeds, source{name: "Feed " + strconv.Itoa(i)})
-	}
-	if text = clip(p.report(feeds)); len([]rune(text)) > 4096 || !strings.Contains(text, "1. B") {
-		t.Fatal("oversized report did not preserve the ranking")
 	}
 }
 
@@ -63,8 +59,9 @@ func TestPerformanceFeedbackRestart(t *testing.T) {
 	if !strings.Contains(vote(p, 0, "ok"), "tidak valid") || !strings.Contains(vote(p, 43, "ok"), "tidak ditemukan") || !strings.Contains(vote(p, 42, "other"), "tidak valid") {
 		t.Fatal("invalid vote or unrelated message accepted")
 	}
-	p.feedback(42, "palsu")
-	p.feedback(42, "promo")
+	if !strings.Contains(vote(p, 42, "promo"), "tidak valid") {
+		t.Fatal("accepted a rating the alerts no longer offer")
+	}
 	p.feedback(42, "habis")
 	p.feedback(42, "ok")
 	if !strings.Contains(vote(p, 42, "ok"), "sudah") {
@@ -78,12 +75,11 @@ func TestPerformanceFeedbackRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := restored.report(nil)
-	if !strings.Contains(text, "~1 pos unik") || !strings.Contains(text, "berhasil 1 · habis 0 · palsu 0 · promo 0") {
-		t.Fatal(text)
+	if row := restored.ranking()[0]; row.distinctPosts() != 1 || row.votes != [len(voteLabels)]int{1, 0} {
+		t.Fatalf("lost posts or ratings on restart: %+v", row)
 	}
 	restored.path = filepath.Join(path, "invalid.json")
-	if !strings.Contains(vote(restored, 42, "promo"), "Gagal") || restored.report(nil) != text {
+	if !strings.Contains(vote(restored, 42, "habis"), "Gagal") || restored.rating(42) != "berhasil" {
 		t.Fatal("failed save should not change the vote")
 	}
 }
@@ -106,18 +102,18 @@ func TestPerformanceWindow(t *testing.T) {
 			}
 		}
 		p.delivered("live", keys, time.Second, 2)
-		if rows := p.ranking(nil); len(rows) != 2 || rows[1].unique != 0 || rows[1].distinctPosts() < 8000 || rows[1].distinctPosts() > 12000 {
+		if rows := p.ranking(); len(rows) != 2 || rows[1].unique != 0 || rows[1].distinctPosts() < 8000 || rows[1].distinctPosts() > 12000 {
 			t.Fatal("repeated posts or codes counted twice across buckets")
 		}
 		time.Sleep(6 * 24 * time.Hour)
 		if !strings.Contains(vote(p, 1, "ok"), "lewat") {
 			t.Fatal("expired message still accepted feedback")
 		}
-		if rows := p.ranking(nil); len(rows) != 1 || rows[0].name != "live" || rows[0].unique != 1 || rows[0].Outcomes[5] != 10000 {
+		if rows := p.ranking(); len(rows) != 1 || rows[0].name != "live" || rows[0].unique != 1 || rows[0].Outcomes[5] != 10000 {
 			t.Fatal("expired bucket retained or first in-window code not credited")
 		}
 		time.Sleep(24 * time.Hour)
-		if len(p.ranking(nil)) != 0 || len(p.Hours) != 0 || len(p.Alerts) != 0 {
+		if len(p.ranking()) != 0 || len(p.Hours) != 0 || len(p.Alerts) != 0 {
 			t.Fatal("expired analytics retained")
 		}
 	})
@@ -138,7 +134,7 @@ func TestPerformanceRatingDelay(t *testing.T) {
 		p.feedback(2, "habis")
 		time.Sleep(time.Hour)
 		p.feedback(1, "ok") // A corrected rating keeps the time of the first.
-		if text := p.report(nil); !strings.Contains(text, "Dinilai median 1 mnt 30 dtk") {
+		if text := p.report(); !strings.Contains(text, "Dinilai median 1 mnt 30 dtk") {
 			t.Fatal(text)
 		}
 	})

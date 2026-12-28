@@ -23,10 +23,10 @@ import (
 
 const frameLimit = 1 << 20
 
-var errBudget = errors.New("kuota payload Jetstream tercapai; hanya pencarian sampai 00:00 UTC")
+var errBudget = errors.New("kuota payload Jetstream tercapai; Bluesky jeda sampai 00:00 UTC")
 
 // Only the stream goroutine owns this state. Count compressed frame bytes,
-// not decoded JSON, HTTP polling, or the provider's network overhead.
+// not decoded JSON or the provider's network overhead.
 type streamUsage struct {
 	Day   int64 `json:"day"`
 	Bytes int64 `json:"bytes"`

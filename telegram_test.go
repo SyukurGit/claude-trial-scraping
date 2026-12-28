@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -123,17 +122,8 @@ func TestTelegramPrivatePairing(t *testing.T) {
 			return 200, `{"ok":true,"result":[{"update_id":5,"message":{"chat":{"type":"private","id":23},"from":{"id":23,"is_bot":false},"text":"/start ` + nonce + `"}}]}`
 		case "/bot42:test/sendMessage":
 			var msg message
-			if err := json.NewDecoder(req.Body).Decode(&msg); err != nil || msg.ChatID != 23 || msg.Reply == nil || len(msg.Reply.Rows) != 1 || len(msg.Reply.Rows[0]) != 3 {
+			if err := json.NewDecoder(req.Body).Decode(&msg); err != nil || msg.ChatID != 23 || msg.Reply != nil || !strings.Contains(msg.Text, "/menu") {
 				t.Fatalf("bad confirmation: %+v, %v", msg, err)
-			}
-			buttons := msg.Reply.Rows[0]
-			x, err := url.Parse(buttons[0].URL)
-			if err != nil || x.Host != "x.com" || x.Query().Get("q") != xQuery || x.Query().Get("f") != "live" || !strings.HasPrefix(buttons[1].URL, "https://www.reddit.com/r/claude/search/") {
-				t.Fatalf("unexpected buttons: %+v", buttons)
-			}
-			threads, err := url.Parse(buttons[2].URL)
-			if err != nil || threads.Scheme != "https" || threads.Host != "www.threads.com" || threads.Path != "/search/" || threads.Query().Get("q") != "Claude guest pass" {
-				t.Fatalf("unexpected Threads search: %+v", buttons[2])
 			}
 			return 200, `{"ok":true,"result":{"chat":{"type":"private","id":23},"message_id":8}}`
 		}
@@ -216,7 +206,7 @@ func TestTelegramDeliveryRequiresPrivateAck(t *testing.T) {
 				t.Fatal("deduplicated without a private acknowledgement")
 			}
 			var msg message
-			if err := json.NewDecoder(req.Body).Decode(&msg); err != nil || msg.ChatID != 23 || strings.Contains(msg.Text, it.codes[0]) || !strings.Contains(msg.Text, it.codes[1]) || msg.Silent {
+			if err := json.NewDecoder(req.Body).Decode(&msg); err != nil || msg.ChatID != 23 || strings.Contains(msg.Text, it.codes[0]) || !strings.Contains(msg.Text, it.codes[1]) || !msg.Silent {
 				t.Fatalf("bad notification: %+v, %v", msg, err)
 			}
 			calls++

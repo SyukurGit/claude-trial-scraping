@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
+	"html"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -27,7 +27,7 @@ type telegram struct {
 	pending        []*queuedAlert
 	reserved       map[string]int64
 	blockedUntil   time.Time
-	nextTest       time.Time // Only the serialized command handler schedules tests.
+	passes         sentPasses
 	logOnly        bool
 	board          *statusBoard // Set by watch; nil in check and pair mode.
 	perf           *performance
@@ -109,7 +109,7 @@ func (t *telegram) awaitStart(ctx context.Context, nonce string) (int64, error) 
 }
 
 func (t *telegram) send(ctx context.Context, msg message) (int64, error) {
-	msg.ChatID = t.chat
+	msg.ChatID, msg.Mode = t.chat, "HTML"
 	var ack struct {
 		ID   int64 `json:"message_id"`
 		Chat telegramChat
@@ -129,6 +129,7 @@ type telegramState struct {
 	Seen         [][2]any       `json:"seen"`
 	Pending      []*queuedAlert `json:"pending,omitempty"`
 	BlockedUntil time.Time      `json:"blocked_until,omitzero"`
+	Passes       []sentPass     `json:"passes,omitempty"`
 }
 
 func (t *telegram) load() error {
@@ -155,6 +156,7 @@ func (t *telegram) load() error {
 	// Older versions also queued offers without a code.
 	t.pending = slices.DeleteFunc(state.Pending, func(q *queuedAlert) bool { return q != nil && len(q.Codes) == 0 })
 	t.blockedUntil = state.BlockedUntil
+	t.passes.reset(state.Passes)
 	t.reserved = make(map[string]int64)
 	for _, q := range t.pending {
 		if q == nil || q.At.IsZero() || q.Attempts < 0 || len(q.Keys) != len(q.Codes) {
@@ -169,7 +171,7 @@ func (t *telegram) load() error {
 
 func (t *telegram) save() error {
 	state := telegramState{Chat: t.chat, Seen: make([][2]any, 0, len(t.seen))}
-	state.Pending, state.BlockedUntil = t.pending, t.blockedUntil
+	state.Pending, state.BlockedUntil, state.Passes = t.pending, t.blockedUntil, t.passes.list()
 	t.board.queueState(t.pending)
 	for key, at := range t.seen {
 		state.Seen = append(state.Seen, [2]any{key, at})
@@ -180,12 +182,6 @@ func (t *telegram) save() error {
 var telegramToken = regexp.MustCompile(`^\d+:[\w-]+$`)
 var errPairRequired = errors.New("Belum dipasangkan ke Telegram: jalankan sekali secara interaktif dengan --pair")
 var errChatID = errors.New("Butuh ID chat Telegram pribadi")
-
-var manualSearch = []button{
-	{Text: "Cari di X", URL: "https://x.com/search?q=" + url.QueryEscape(xQuery) + "&f=live"},
-	{Text: "Pass Reddit", URL: "https://www.reddit.com/r/claude/search/?q=title%3A%22Weekly%20Guest%20Pass%22&restrict_sr=1&sort=new"},
-	{Text: "Threads", URL: "https://www.threads.com/search/?q=Claude%20guest%20pass&serp_type=default"},
-}
 
 func connectTelegram(ctx context.Context, token string, check, pair bool, feeds []source) (*telegram, error) {
 	token = strings.TrimSpace(token)
@@ -259,14 +255,13 @@ func connectTelegram(ctx context.Context, token string, check, pair bool, feeds 
 		clear(t.reserved)
 		t.pending = nil
 		t.blockedUntil = time.Time{}
+		t.passes.reset(nil)
 		t.chat = chat
 	}
-	msg := message{Reply: menuKeyboard, Preview: &preview{Disabled: true}}
+	msg := message{Text: fmt.Sprintf("🛰 <b>Claude Radar</b>\nTerhubung, %d jalur dipantau. Pass baru langsung masuk ke sini.", len(feeds)), Reply: menuKeyboard}
 	if pair {
-		msg.Text = "Chat terpasang. Setelah layanan berjalan, ketik /menu."
-		msg.Reply = &markup{Rows: [][]button{manualSearch}}
-	} else {
-		msg.Text = menuText(feeds)
+		// Nothing answers a button until the service runs.
+		msg = message{Text: "🛰 <b>Claude Radar</b>\nChat terpasang. Setelah layanan berjalan, buka /menu."}
 	}
 	if _, err := t.send(ctx, msg); err != nil {
 		return nil, err
@@ -278,12 +273,13 @@ func connectTelegram(ctx context.Context, token string, check, pair bool, feeds 
 	return t, nil
 }
 
+// status sends a plain-text notice without a sound.
 func (t *telegram) status(ctx context.Context, text string) bool {
 	if t.logOnly {
 		fmt.Println(text)
 		return true
 	}
-	if _, err := t.send(ctx, message{Text: text, Silent: true}); err != nil {
+	if _, err := t.send(ctx, message{Text: html.EscapeString(text), Silent: true}); err != nil {
 		fmt.Fprintln(os.Stderr, "Telegram pemberitahuan:", err)
 		return false
 	}

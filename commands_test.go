@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 )
 
@@ -21,31 +20,31 @@ func TestCommandsAnswerOnlyPairedChat(t *testing.T) {
 				message
 				ID int64 `json:"message_id"`
 			}
-			if err := json.NewDecoder(req.Body).Decode(&msg); err != nil || msg.ChatID != 23 {
-				t.Fatalf("reply to chat %d: %v", msg.ChatID, err)
+			if err := json.NewDecoder(req.Body).Decode(&msg); err != nil || msg.ChatID != 23 || msg.Mode != "HTML" {
+				t.Fatalf("reply to chat %d as %q: %v", msg.ChatID, msg.Mode, err)
 			}
 			if len(replies) == 1 && (path.Base(req.URL.Path) != "editMessageText" || msg.ID != 7) {
-				t.Fatal("media selector must replace the tapped menu, not send another message")
+				t.Fatal("a button must replace the tapped menu, not send another message")
 			}
 			replies = append(replies, msg.message)
 			return 200, `{"ok":true,"result":{"message_id":1,"chat":{"id":23,"type":"private"}}}`
-		case "getMe", "answerCallbackQuery":
+		case "answerCallbackQuery":
 			return 200, `{"ok":true,"result":true}`
 		}
 		t.Fatalf("unexpected Telegram call %s", req.URL.Path)
 		return 0, ""
 	})
-	feeds := []source{{name: "Mastodon", interval: time.Minute}, {name: "RSS/Atom feeds.example.org", interval: 3 * time.Minute}}
+	feeds := []source{{name: "Threads (web)", interval: time.Minute}, {name: "RSS/Atom feeds.example.org", interval: 3 * time.Minute}}
 	tg := &telegram{endpoint: "https://api.telegram.org/bot42:test-key/", chat: 23, board: newStatusBoard(feeds)}
 	now := strconv.FormatInt(time.Now().Unix(), 10)
 	var updates []telegramUpdate
 	err := json.Unmarshal([]byte(`[
-		{"update_id":1,"message":{"date":`+now+`,"chat":{"id":99,"type":"private"},"from":{"id":99},"text":"/status"}},
-		{"update_id":2,"message":{"date":`+now+`,"chat":{"id":-23,"type":"group"},"from":{"id":23},"text":"/status"}},
-		{"update_id":3,"callback_query":{"id":"a","from":{"id":99},"data":"sumber","message":{"message_id":7,"chat":{"id":23,"type":"private"}}}},
-		{"update_id":4,"message":{"date":1,"chat":{"id":23,"type":"private"},"from":{"id":23},"text":"/status"}},
-		{"update_id":5,"message":{"date":`+now+`,"chat":{"id":23,"type":"private"},"from":{"id":23},"text":"/status@radar_test_bot"}},
-		{"update_id":6,"callback_query":{"id":"b","from":{"id":23},"data":"sumber","message":{"message_id":7,"chat":{"id":23,"type":"private"}}}}
+		{"update_id":1,"message":{"date":`+now+`,"chat":{"id":99,"type":"private"},"from":{"id":99},"text":"/menu"}},
+		{"update_id":2,"message":{"date":`+now+`,"chat":{"id":-23,"type":"group"},"from":{"id":23},"text":"/menu"}},
+		{"update_id":3,"callback_query":{"id":"a","from":{"id":99},"data":"jalur","message":{"message_id":7,"chat":{"id":23,"type":"private"}}}},
+		{"update_id":4,"message":{"date":1,"chat":{"id":23,"type":"private"},"from":{"id":23},"text":"/menu"}},
+		{"update_id":5,"message":{"date":`+now+`,"chat":{"id":23,"type":"private"},"from":{"id":23},"text":"/menu@radar_test_bot"}},
+		{"update_id":6,"callback_query":{"id":"b","from":{"id":23},"data":"jalur","message":{"message_id":7,"chat":{"id":23,"type":"private"}}}}
 	]`), &updates)
 	if err != nil {
 		t.Fatal(err)
@@ -56,12 +55,18 @@ func TestCommandsAnswerOnlyPairedChat(t *testing.T) {
 	if len(replies) != 2 {
 		t.Fatalf("got %d replies, want 2: strangers, groups and stale requests get none", len(replies))
 	}
-	if !strings.Contains(replies[0].Text, "0/2") || !strings.Contains(replies[1].Text, "RSS/Atom") {
+	// The owner sees the private source names the public status page hides.
+	if !strings.Contains(replies[0].Text, "0/2 jalur aktif") || !strings.Contains(replies[1].Text, "RSS/Atom feeds.example.org") {
 		t.Fatalf("unexpected replies: %q, %q", replies[0].Text, replies[1].Text)
 	}
-	// The owner sees the private source names the public status page hides.
-	if detail := tg.mediaText(feeds, "RSS/Atom"); !strings.Contains(detail, "RSS/Atom feeds.example.org") {
-		t.Fatal(detail)
+	// Telegram returns a page without its tags and rejects an edit that changes nothing.
+	for time.Now().Second() == 59 {
+		time.Sleep(100 * time.Millisecond)
+	}
+	updates[5].Callback.Message.Text, _ = htmlContent(tg.routesText(feeds))
+	tg.handle(t.Context(), &updates[5], feeds)
+	if len(replies) != 2 {
+		t.Fatal("edited a page that had not changed")
 	}
 }
 
@@ -103,7 +108,7 @@ func TestVoteTicksItsButton(t *testing.T) {
 		}
 	}
 	row := func(ok, gone string) []button {
-		return []button{{Text: ok, Data: "vote:ok"}, {Text: gone, Data: "vote:habis"}, {Text: "Palsu", Data: "vote:palsu"}, {Text: "Promo", Data: "vote:promo"}}
+		return []button{{Text: ok, Data: "vote:ok"}, {Text: gone, Data: "vote:habis"}}
 	}
 	want := [][][]button{{pass, row("Berhasil", "✓ Habis")}, {pass, row("✓ Berhasil", "Habis")}}
 	if !reflect.DeepEqual(edits, want) {
@@ -111,69 +116,47 @@ func TestVoteTicksItsButton(t *testing.T) {
 	}
 }
 
-func TestMediaPanelSeparatesSearchFromPausedStream(t *testing.T) {
+func TestRoutesPageSortsBySoundAndExplainsTrouble(t *testing.T) {
 	feeds := []source{
-		{name: "Bluesky (domain)", interval: time.Minute},
-		{name: "Mastodon", interval: time.Minute},
-		{name: "Bluesky (live Zstd)"},
+		{name: yahooName, interval: 5 * time.Second},
+		{name: noteName, interval: 5 * time.Minute},
+		{name: "Bluesky (live Zstd)", quota: func() (int64, int64) { return 3, 10 }},
+		{name: facebookName, interval: 225 * time.Second},
+		{name: "Facebook" + alertSuffix, interval: time.Minute},
 	}
 	tg := &telegram{board: newStatusBoard(feeds)}
-	tg.board.set(feeds[0].name, "ok", checkInfo{elapsed: 127 * time.Millisecond})
-	tg.board.set(feeds[1].name, "berhenti", checkInfo{code: 403})
-	tg.board.set(feeds[2].name, "jeda kuota", checkInfo{})
-	detail := tg.mediaText(feeds, "Bluesky")
-	if !strings.Contains(detail, "127 ms") || !strings.Contains(detail, "07.00 WIB") || strings.Contains(detail, "403") {
-		t.Fatalf("search, pause or unrelated failure reported incorrectly: %s", detail)
+	for _, feed := range feeds {
+		tg.board.set(feed.name, "ok", checkInfo{})
 	}
-	if detail := tg.mediaText(feeds, "Mastodon"); !strings.Contains(detail, "403") {
-		t.Fatalf("access failure missing: %s", detail)
-	}
-	t.Setenv("RADAR_BOX_KEY", "private-value")
-	if detail := tg.mediaText(feeds, "Facebook"); !strings.Contains(detail, "RADAR_FB_GROUPS") || strings.Contains(detail, "private-value") {
-		t.Fatalf("inactive platform must show required settings, never secrets: %s", detail)
+	tg.board.set(facebookName, "berhenti", checkInfo{code: 401, reason: "facebook_login"})
+	page, _ := htmlContent(tg.routesText(feeds))
+	at := 0
+	for _, want := range []string{
+		"4/5 aktif",
+		"Berbunyi", "🟢 note · RSS  tiap 5 mnt", "🔴 Facebook · Chrome  HTTP 401 facebook_login, perlu restart",
+		"Tanpa suara", "🟢 X · Yahoo JP  tiap 5 dtk", "🟢 Bluesky · Jetstream  real-time · kuota 30%",
+		"Pencari grup baru", "🟢 Facebook · Google Alerts  tiap 1 mnt",
+	} {
+		i := strings.Index(page[at:], want)
+		if i < 0 {
+			t.Fatalf("missing or misplaced %q in:\n%s", want, page)
+		}
+		at += i
 	}
 }
 
-func TestStatusNamesOnlyTroubledRoutes(t *testing.T) {
-	useTestTransport(t, func(*http.Request) (int, string) { return 200, `{"ok":true,"result":{"id":42}}` })
-	feeds := []source{{name: "Bluesky (live Zstd)"}, {name: "Bluesky (teks)", interval: time.Minute}}
-	tg := &telegram{endpoint: "https://api.telegram.org/bot42:test/", chat: 23, board: newStatusBoard(feeds)}
-	tg.board.set(feeds[0].name, "jeda kuota", checkInfo{})
+func TestMenuNamesOnlyTroubleWorthActing(t *testing.T) {
+	feeds := []source{{name: "Bluesky (live Zstd)"}, {name: "Threads (web)", interval: time.Minute}, {name: weirName}}
+	tg := &telegram{board: newStatusBoard(feeds)}
+	tg.board.set(feeds[0].name, "ok", checkInfo{})
 	tg.board.set(feeds[1].name, "ok", checkInfo{})
-	status := tg.statusText(t.Context(), feeds)
-	if !strings.Contains(status, "1/2 berjalan") || !strings.Contains(status, "Bluesky (live Zstd): kuota habis") || strings.Contains(status, feeds[1].name) || strings.Contains(status, "Telegram: gagal") {
-		t.Fatal(status)
+	tg.board.set(weirName, "gagal", checkInfo{code: 429, reason: "free_capacity"})
+	// Weir turning free accounts away is routine and nobody can fix it.
+	if page := tg.menuText(); !strings.Contains(page, "🟢 Normal · 2/3 jalur aktif") || strings.Contains(page, "Perlu dicek") {
+		t.Fatal(page)
 	}
-}
-
-func TestCommandsDelayedNotificationProbe(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		tg := &telegram{endpoint: "https://api.telegram.org/bot42:test/", chat: 23, board: newStatusBoard(nil)}
-		start := time.Now()
-		var sends int
-		useTestTransport(t, func(req *http.Request) (int, string) {
-			if path.Base(req.URL.Path) == "answerCallbackQuery" {
-				return 200, `{"ok":true,"result":true}`
-			}
-			var msg message
-			if path.Base(req.URL.Path) != "sendMessage" || json.NewDecoder(req.Body).Decode(&msg) != nil ||
-				msg.ChatID != 23 || msg.Silent || time.Since(start) != 8*time.Second {
-				t.Errorf("expected delayed normal notification to owner, got %+v at %v", msg, time.Since(start))
-			}
-			sends++
-			return 200, `{"ok":true,"result":{"message_id":1,"chat":{"id":23,"type":"private"}}}`
-		})
-		var tap telegramUpdate
-		if err := json.Unmarshal([]byte(`{"callback_query":{"id":"a","from":{"id":23},"data":"tesnotif","message":{"message_id":7,"chat":{"id":23,"type":"private"}}}}`), &tap); err != nil {
-			t.Fatal(err)
-		}
-		tg.handle(t.Context(), &tap, nil)
-		tg.handle(t.Context(), &tap, nil)
-		synctest.Wait()
-		time.Sleep(9 * time.Second)
-		synctest.Wait()
-		if sends != 1 || tg.board.view().alerts != 0 {
-			t.Fatalf("expected one test and no pass, got %d sends and %d alerts", sends, tg.board.view().alerts)
-		}
-	})
+	tg.board.set(feeds[0].name, "jeda kuota", checkInfo{})
+	if page := tg.menuText(); !strings.Contains(page, "🟡 Perlu dicek · 1/3") || !strings.Contains(page, "Bluesky · Jetstream: kuota habis") || strings.Contains(page, "Threads") {
+		t.Fatal(page)
+	}
 }

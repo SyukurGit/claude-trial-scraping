@@ -14,22 +14,20 @@ import (
 )
 
 func monitor(ctx context.Context, feed source, tg *telegram, queue chan<- item) {
-	var started time.Time
 	var connected bool
 	var weirBackoff time.Duration
 	backoff := time.Second
 	ready := func() {
-		elapsed := time.Since(started)
 		if !connected {
 			log.Printf("%s: terhubung", feed.name)
 		}
 		connected = true
 		weirBackoff = 0
 		backoff = time.Second
-		tg.board.set(feed.name, "ok", checkInfo{elapsed: elapsed})
+		tg.board.set(feed.name, "ok", checkInfo{})
 	}
 	// Google reports when it indexed a post, not when it was written, so these
-	// routes cannot prove a post is fresh. They only feed /komunitas.
+	// routes cannot prove a post is fresh. They only rank groups in /performa.
 	indexed := strings.HasSuffix(feed.name, alertSuffix)
 	emit := func(p post) {
 		if feed.interval == 0 && !connected {
@@ -39,9 +37,6 @@ func monitor(ctx context.Context, feed source, tg *telegram, queue chan<- item) 
 		it, reason := classify(p, now)
 		if indexed {
 			it, reason = nil, "usia"
-		}
-		if reason == "iklan" || reason == "habis" || reason == "minta" {
-			tg.review.drop(p, reason)
 		}
 		hash := postHash(p.url)
 		tg.perf.observe(feed.name, hash, reason)
@@ -56,7 +51,6 @@ func monitor(ctx context.Context, feed source, tg *telegram, queue chan<- item) 
 		}
 	}
 	for ctx.Err() == nil {
-		started = time.Now()
 		if feed.hook != nil {
 			ready() // A webhook is up once it listens, before any match arrives.
 		}
@@ -104,7 +98,7 @@ func monitor(ctx context.Context, feed source, tg *telegram, queue chan<- item) 
 				if feed.keyed && code <= 402 {
 					log.Printf("%s: %v, berhenti", feed.name, err)
 					tg.board.set(feed.name, "berhenti", checkInfo{code: code, reason: failureReason(err)})
-					tg.status(ctx, fmt.Sprintf("Claude Radar: %s berhenti (%v). Periksa akses lalu restart radar.", feed.name, err))
+					tg.status(ctx, fmt.Sprintf("🔴 %s berhenti (%v). Cek aksesnya, lalu restart bot.", routeLabel(feed.name), err))
 					return
 				}
 				// Public sites refuse a busy address for a while. Don't hammer
@@ -124,7 +118,7 @@ func monitor(ctx context.Context, feed source, tg *telegram, queue chan<- item) 
 	}
 }
 
-func (t *telegram) watchCoverage(ctx context.Context, feeds []source) {
+func (t *telegram) watchCoverage(ctx context.Context) {
 	var warned, notified bool
 	var ticks int
 	var evaluated bool
@@ -135,7 +129,7 @@ func (t *telegram) watchCoverage(ctx context.Context, feeds []source) {
 		if ticks%5 == 0 {
 			t.savePerformance()
 			if !evaluated && t.perf.due(time.Now()) {
-				msg := message{Text: clip("Evaluasi 7 hari pertama\n\n" + t.perf.report(feeds)), Silent: true, Protect: true}
+				msg := message{Text: clip("<b>Evaluasi 7 hari pertama</b>\n\n" + t.perf.report()), Silent: true}
 				if _, err := t.send(ctx, msg); err != nil {
 					log.Print("Evaluasi 7 hari belum terkirim.")
 					continue
@@ -149,17 +143,17 @@ func (t *telegram) watchCoverage(ctx context.Context, feeds []source) {
 		online, outage := t.board.coverage()
 		switch {
 		case outage && !warned:
-			notified = t.status(ctx, "Claude Radar: semua jalur pemantauan terganggu ≥30 menit. Cek /status. Ini bukan kegagalan kirim Telegram.")
+			notified = t.status(ctx, "🔴 Semua jalur terganggu lebih dari 30 menit. Cek /jalur.")
 			warned = true
 		case online && warned:
 			if notified {
-				t.status(ctx, "Claude Radar: pemantauan berjalan lagi. Detail tiap jalur di /status.")
+				t.status(ctx, "🟢 Radar berjalan lagi.")
 			}
 			warned = false
 		}
 		quiet := t.board.quietRoutes()
 		for _, name := range quiet {
-			if !slices.Contains(told, name) && t.status(ctx, fmt.Sprintf("Claude Radar: %s tidak menemukan postingan baru selama 24 jam. Kemungkinan penyedianya bermasalah. Cek /status.", name)) {
+			if !slices.Contains(told, name) && t.status(ctx, fmt.Sprintf("🟡 %s tidak menemukan pos baru selama 24 jam. Penyedianya mungkin bermasalah.", routeLabel(name))) {
 				told = append(told, name)
 			}
 		}
@@ -167,7 +161,7 @@ func (t *telegram) watchCoverage(ctx context.Context, feeds []source) {
 		if !t.review.surge(time.Now()) {
 			toldOdd = false
 		} else if !toldOdd {
-			toldOdd = t.status(ctx, fmt.Sprintf("Claude Radar: %d postingan atau lebih dalam 24 jam memuat kode berformat tidak lazim. Kalau format kode Claude berubah, alert akan terlewat. Cek /janggal.", oddPosts))
+			toldOdd = t.status(ctx, clip(fmt.Sprintf("🟡 %d pos atau lebih dalam 24 jam memuat kode berformat tidak lazim. Kalau format kode Claude berubah, pass akan terlewat. Coba beberapa di claude.ai/referral/KODE:\n%s", oddPosts, t.review.text(time.Now()))))
 		}
 	}
 }
@@ -216,7 +210,7 @@ func watch(ctx context.Context, feeds []source, tg *telegram) error {
 	var wg sync.WaitGroup
 	// Only source workers own the queue. The observer stops on cancellation,
 	// including when the last source exits with a permanent error.
-	go tg.watchCoverage(ctx, feeds)
+	go tg.watchCoverage(ctx)
 	for _, feed := range feeds {
 		wg.Go(func() { monitor(ctx, feed, tg, queue) })
 	}

@@ -12,14 +12,12 @@ import (
 )
 
 var postHosts = map[string][]string{
-	"Bluesky":   {"bsky.app"},
-	"Mastodon":  {"mastodon.social"},
-	"X":         {"x.com"},
-	"Threads":   {"www.threads.com", "threads.com", "www.threads.net", "threads.net"},
-	"Facebook":  {"www.facebook.com", "facebook.com"},
-	"Reddit":    {"www.reddit.com"},
-	"Telegram":  {"t.me"},
-	"Komunitas": {"linux.do", "www.nodeloc.com", "www.nodeseek.com", "www.v2ex.com", "onehack.st"},
+	"Bluesky":  {"bsky.app"},
+	"X":        {"x.com"},
+	"Threads":  {"www.threads.com", "threads.com", "www.threads.net", "threads.net"},
+	"Facebook": {"www.facebook.com", "facebook.com"},
+	"Reddit":   {"www.reddit.com"},
+	"note.com": {"note.com"},
 }
 
 // Never request a destination from an untrusted post. Normalize only the
@@ -55,9 +53,10 @@ var (
 	disclosure = regexp.MustCompile(`(?i)\b(?:(?:gets?|got|receives?|earns?) (?:an? )?[$€£₹]\s?[0-9]+(?:[.,][0-9]{2})?|(?:auto[- ]?renews?|automatically renews?) (?:at |for )?[$€£₹][0-9]+(?:\.[0-9]{2})?(?:/month| per month|/mo)\b)|[$€£₹]\s?10(?:[.,]?(?:$|[^0-9.,]))|[$€£₹][0-9]+\s*(?:分?の)?(?:使用|利用|Duet ?)?クレジット` +
 		`|\b(?:worth|valued at|normally|usually|regularly|senilai|biasanya|harga (?:normal|asli)(?:nya)?):? (?:around |about |sekitar )?(?:[$€£₹]|rp\.?)\s?[0-9][0-9.,]*(?:k|rb|ribu)?` +
 		`|[$€£]\s?(?:17|18|20|100|200)(?:[.,]00)?\s?(?:/ ?(?:month|mo|bulan|bln)|(?:per|a) month|per bulan|sebulan)\b|#coupons?\b`)
-	// "Not selling" and "belum habis" say the opposite of the words they contain.
+	// "Not selling", "belum habis" and 配布終了していたら (if it has run out) say the
+	// opposite of the words they contain.
 	denied = regexp.MustCompile(`(?i)\b(?:not|never|no|isn['’]t|aren['’]t|hasn['’]t|haven['’]t|belum|bukan|gak|ga|nggak|enggak|tidak|tanpa)(?: (?:been|yet|for|an?|pernah|perlu|usah|harus))? ` +
-		`(?:expired|gone|claimed|used|taken|redeemed|sold out|sale|selling|scam|affiliate|coupons?|discounts?|promo|(?:di)?jual(?:an)?|beli|habis|diklaim|terpakai|penipuan)\b`)
+		`(?:expired|gone|claimed|used|taken|redeemed|sold out|sale|selling|scam|affiliate|coupons?|discounts?|promo|(?:di)?jual(?:an)?|beli|habis|diklaim|terpakai|penipuan)\b|配布終了[^。！!\n]{0,12}(?:たら|場合)`)
 	// A count of what is left outweighs "already claimed": the link still works.
 	remaining   = regexp.MustCompile(`(?i)\b[1-9]\d? (?:more |guest )?(?:pass(?:es)? |spots? |slots? |invites? |links? )?(?:still )?(?:left|remaining|available)\b|\b(?:sisa|tinggal|masih ada) [1-9]\d?\b|剩(?:下|余)?\s?[1-9]|残り\s?[1-9]|あと\s?[1-9]`)
 	partlyUsed  = regexp.MustCompile(`(?i)\b(?:already (?:gone|claimed|used|taken|redeemed)|(?:sudah|udah) (?:habis|diklaim|terpakai))\b`)
@@ -257,7 +256,8 @@ func classify(p post, now time.Time) (*item, string) {
 	if unavailable.MatchString(text) {
 		return nil, "habis"
 	}
-	if passRequest.MatchString(text) && passRequest.MatchString(politeOffer.ReplaceAllString(text, " ")) {
+	// An article with its author's own link never asks for one; its ください are instructions.
+	if p.source != "note.com" && passRequest.MatchString(text) && passRequest.MatchString(politeOffer.ReplaceAllString(text, " ")) {
 		return nil, "minta"
 	}
 	if promotional.MatchString(disclosure.ReplaceAllString(text, " ")) {

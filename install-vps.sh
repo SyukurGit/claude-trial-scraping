@@ -45,17 +45,13 @@ RADAR_LOG_ONLY_IF_UNSET=0
 RADAR_TG_TOKEN=
 # Lewati pairing jika ID chat pribadi sudah diketahui.
 RADAR_TG_CHAT_ID=
-# Kuota payload Zstd per hari UTC (MiB). 0 = hanya pencarian HTTP Bluesky.
+# Kuota payload Zstd per hari UTC (MiB). Seluruh Bluesky butuh sekitar 6000; kalau habis, jeda sampai 07.00 WIB. 0 = nonaktif.
 RADAR_JETSTREAM_MIB_DAY=2048
 # Feed RSS/Atom tambahan: URL HTTPS dipisah spasi, dalam tanda kutip.
 RADAR_FEEDS=
-# Google Alerts: hanya satu URL RSS pribadi per baris. Tidak pernah menjadi alert, hanya mengisi /komunitas.
+# Google Alerts: hanya satu URL RSS pribadi per baris. Tidak pernah menjadi alert, hanya mengisi peringkat di /performa.
 RADAR_FB_RSS=
 RADAR_FB_LINKS_RSS=
-# Google Alerts lintas situs untuk tautan referral.
-RADAR_DISCOVERY_RSS=
-# Pratinjau kanal Telegram publik, bukan chat pribadi. Kosong = nonaktif.
-RADAR_TG_CHANNELS="linuxdo_tg xanllu"
 # Opsional: URL ping healthchecks.io supaya lo dikabari kalau radar atau VPS mati.
 RADAR_PING_URL=
 # Opsional: halaman status read-only (tanpa token, URL, atau isi post) untuk tunnel lokal, contoh 127.0.0.1:8091.

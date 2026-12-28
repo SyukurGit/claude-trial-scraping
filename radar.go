@@ -13,20 +13,31 @@ import (
 )
 
 const (
-	staleAge       = 30 * time.Minute // How long /sumber counts a post as new.
+	staleAge       = 30 * time.Minute // How long the status page counts a post as new.
 	maxSafeInteger = 1<<53 - 1
 
 	// Passes are claimed within minutes, so an older post is not worth an
-	// alert. Facebook and Reddit reach the radar later and get more time.
+	// alert. Facebook and Reddit reach the radar later and get more time, and a
+	// note.com article has few readers but shows up as much as 15 minutes late.
 	alertAge     = 150 * time.Second
 	slowAlertAge = 5 * time.Minute
+	noteAlertAge = 30 * time.Minute
 )
 
 func maxAge(platform string) time.Duration {
-	if platform == "Facebook" || platform == "Reddit" {
+	switch platform {
+	case "Facebook", "Reddit":
 		return slowAlertAge
+	case "note.com":
+		return noteAlertAge
 	}
 	return alertAge
+}
+
+// contested platforms are watched by many other radars. Their passes are mostly
+// gone within seconds, so those alerts arrive without a sound.
+func contested(platform string) bool {
+	return platform == "X" || platform == "Threads" || platform == "Bluesky"
 }
 
 var (
@@ -75,9 +86,9 @@ type preview struct {
 type message struct {
 	ChatID  int64    `json:"chat_id"`
 	Text    string   `json:"text"`
+	Mode    string   `json:"parse_mode,omitempty"`
 	Reply   *markup  `json:"reply_markup,omitempty"`
 	Preview *preview `json:"link_preview_options,omitempty"`
-	Protect bool     `json:"protect_content,omitempty"`
 	Silent  bool     `json:"disable_notification,omitempty"`
 }
 

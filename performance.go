@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"math"
 	"math/bits"
 	"os"
@@ -20,7 +21,7 @@ const (
 )
 
 var rejectionLabels = [...]string{"", "usia", "iklan", "habis", "minta", "pola", "url"}
-var voteLabels = [...]string{"ok", "habis", "palsu", "promo"}
+var voteLabels = [...]string{"ok", "habis"}
 
 // Hourly aggregates bound the cost of the live stream independently of its
 // volume. Only confirmed Telegram alerts need individual attribution.
@@ -240,6 +241,44 @@ func (p *performance) feedback(messageID int64, vote string) (reply string, save
 	return "Alert tidak ditemukan atau sudah lewat 7 hari.", false
 }
 
+// rating returns how an alert was rated, or nothing.
+func (p *performance) rating(messageID int64) string {
+	if p == nil {
+		return ""
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, a := range p.Alerts {
+		if a.ID == messageID {
+			if a.Vote == "ok" {
+				return "berhasil"
+			}
+			return a.Vote
+		}
+	}
+	return ""
+}
+
+// tally counts the alerts and ratings since a time within the window.
+func (p *performance) tally(since time.Time) (alerts int, votes [len(voteLabels)]int) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.prune(time.Now())
+	for _, a := range p.Alerts {
+		if a.At < since.UnixMilli() {
+			continue
+		}
+		alerts++
+		if i := slices.Index(voteLabels[:], a.Vote); i >= 0 {
+			votes[i]++
+		}
+	}
+	return
+}
+
 func (s *scanTotals) distinctPosts() int64 {
 	var sum, empty float64
 	for _, rank := range s.Posts {
@@ -265,7 +304,7 @@ type performanceRow struct {
 	waits  []time.Duration // From alert to first rating.
 }
 
-func (p *performance) ranking(feeds []source) []*performanceRow {
+func (p *performance) ranking() []*performanceRow {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.prune(time.Now())
@@ -279,9 +318,6 @@ func (p *performance) ranking(feeds []source) []*performanceRow {
 			rows = append(rows, r)
 		}
 		return byName[name]
-	}
-	for _, f := range feeds {
-		row(f.name)
 	}
 	for _, routes := range p.Hours {
 		for name, s := range routes {
@@ -318,65 +354,55 @@ func (p *performance) ranking(feeds []source) []*performanceRow {
 	return rows
 }
 
-func (p *performance) report(feeds []source) string {
+func median(d []time.Duration) time.Duration {
+	slices.Sort(d)
+	return d[len(d)/2]
+}
+
+func (p *performance) report() string {
+	var b strings.Builder
+	b.WriteString(heading("📈", "Performa 7 hari"))
 	if p == nil {
-		return "📈 Performa belum tersedia."
+		return b.String() + "\n\nBelum ada data."
 	}
-	rows := p.ranking(feeds)
-	var alerts, unique, fast, soon int
+	rows := p.ranking()
+	var unique int
 	var votes [len(voteLabels)]int
-	var outcomes [len(rejectionLabels)]int64
-	var waits []time.Duration
+	var lags, waits []time.Duration
 	for _, r := range rows {
 		unique += r.unique
-		alerts += len(r.lags)
+		lags = append(lags, r.lags...)
 		waits = append(waits, r.waits...)
-		for _, lag := range r.lags {
-			switch {
-			case lag <= 30*time.Second:
-				fast++
-			case lag <= 3*time.Minute:
-				soon++
-			}
-		}
 		for i, n := range r.votes {
 			votes[i] += n
 		}
-		for i, n := range r.Outcomes {
-			outcomes[i] += n
-		}
 	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "📈 Performa · 7 hari terakhir\n\n%d alert · %d kode unik\n", alerts, unique)
-	if alerts > 0 {
-		fmt.Fprintf(&b, "Jeda sejak diposting: ≤30 dtk %d · ≤3 mnt %d · lebih lama %d\n", fast, soon, alerts-fast-soon)
-		fmt.Fprintf(&b, "Penilaian: berhasil %d · habis %d · palsu %d · promo %d\n", votes[0], votes[1], votes[2], votes[3])
+	if len(lags) == 0 {
+		b.WriteString("\n\nBelum ada alert.")
+	} else {
+		fmt.Fprintf(&b, "\n\n<b>%d alert</b> · %d kode unik", len(lags), unique)
+		fmt.Fprintf(&b, "\n%d berhasil · %d habis · %d belum dinilai", votes[0], votes[1], len(lags)-votes[0]-votes[1])
+		fmt.Fprintf(&b, "\nMasuk median %s setelah diposting", span(median(lags)))
 		if len(waits) > 0 {
-			slices.Sort(waits)
-			fmt.Fprintf(&b, "Dinilai median %s setelah alert masuk\n", span(waits[len(waits)/2]))
+			fmt.Fprintf(&b, "\nDinilai median %s setelah masuk", span(median(waits)))
 		}
-	}
-	// Outcomes count every scan of a post, so only their relative size means anything.
-	fmt.Fprintf(&b, "Disaring per pemindaian: iklan %s · habis %s · minta %s\n", thousands(outcomes[2]), thousands(outcomes[3]), thousands(outcomes[4]))
-	var idle []string
-	rank := 0
-	for _, r := range rows {
-		if r.unique == 0 {
-			if slices.ContainsFunc(feeds, func(f source) bool { return f.name == r.name }) {
-				idle = append(idle, r.name)
+		b.WriteString("\n\n<b>Per jalur</b> · kode dan jeda median")
+		var rank int
+		for _, r := range rows {
+			if r.unique == 0 {
+				continue
 			}
-			continue
+			if rank++; rank > 8 {
+				break
+			}
+			fmt.Fprintf(&b, "\n%d. %s: %d kode · %s", rank, html.EscapeString(routeLabel(r.name)), r.unique, span(median(r.lags)))
+			if r.votes[0] > 0 {
+				fmt.Fprintf(&b, " · %d berhasil", r.votes[0])
+			}
 		}
-		rank++
-		slices.Sort(r.lags)
-		fmt.Fprintf(&b, "\n%d. %s · %d kode unik\n~%s pos unik · median %s", rank, r.name, r.unique, thousands(r.distinctPosts()), span(r.lags[len(r.lags)/2]))
-		if r.votes != [len(voteLabels)]int{} {
-			fmt.Fprintf(&b, "\nBerhasil %d · habis %d · palsu %d · promo %d", r.votes[0], r.votes[1], r.votes[2], r.votes[3])
-		}
-		b.WriteByte('\n')
 	}
-	if len(idle) > 0 {
-		fmt.Fprintf(&b, "\nBelum menghasilkan kode unik: %s.", strings.Join(idle, ", "))
+	if places := p.communities(5); places != "" {
+		b.WriteString("\n\n<b>Paling sering bagi link</b>" + places)
 	}
 	return b.String()
 }

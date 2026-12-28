@@ -72,7 +72,7 @@ func TestOutboxRecovery(t *testing.T) {
 
 func TestOutboxCooldownAndPrivateStats(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		const route = "Telegram @linuxdo_tg"
+		const route = "RSS/Atom intranet.example"
 		tg := &telegram{
 			path: filepath.Join(t.TempDir(), "42.json"), chat: 23, endpoint: "https://api.telegram.org/bot42:test/",
 			seen: make(map[string]int64), board: newStatusBoard([]source{{name: route}}),
@@ -105,12 +105,12 @@ func TestOutboxCooldownAndPrivateStats(t *testing.T) {
 		if err := drainAlert(t, tg, *fast); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(tg.mediaText([]source{{name: route}}, "Telegram"), route) || tg.board.view().sources[0].Delivered != 2 {
+		if !strings.Contains(tg.passText(), "via "+route) || tg.board.view().sources[0].Delivered != 2 {
 			t.Fatal("lost private route attribution")
 		}
 		r := httptest.NewRecorder()
 		tg.board.ServeHTTP(r, httptest.NewRequest(http.MethodGet, "/", nil))
-		if strings.Contains(r.Body.String(), "linuxdo_tg") || strings.Contains(r.Body.String(), fast.codes[0]) {
+		if strings.Contains(r.Body.String(), "intranet") || strings.Contains(r.Body.String(), fast.codes[0]) {
 			t.Fatal("public status disclosed private details")
 		}
 	})
@@ -122,8 +122,8 @@ func TestNotification(t *testing.T) {
 	const link = "https://claude.ai/referral/NS6KRleuZQ"
 	p.links = []string{link + "?s=duet&e=web_menu#fragment"}
 	m := notification(*requireSignal(t, p), p.at.Add(1234*time.Millisecond))
-	want := [][]button{{{Text: "Buka pass", URL: link}}, {{Text: "Buka postingan asli", URL: p.url}}, feedbackButtons}
-	if !reflect.DeepEqual(m.Reply.Rows, want) || m.Silent || m.Protect || m.Preview == nil || !m.Preview.Disabled {
+	want := [][]button{{{Text: "Buka pass", URL: link}, {Text: "Postingan asli", URL: p.url}}, feedbackButtons}
+	if !reflect.DeepEqual(m.Reply.Rows, want) || !m.Silent || m.Preview == nil || !m.Preview.Disabled {
 		t.Fatalf("unsafe buttons or message options: %+v", m)
 	}
 	if !strings.Contains(m.Text, "\n"+link+"\n") || strings.Contains(m.Text, "<untrusted>") {
@@ -134,13 +134,19 @@ func TestNotification(t *testing.T) {
 		p.links = append(p.links, fmt.Sprintf("https://claude.ai/referral/NS6KRleu%dQ", i))
 	}
 	m = notification(*requireSignal(t, p), p.at)
-	if len(m.Reply.Rows) != 7 || m.Reply.Rows[5][0].URL != p.url || !strings.Contains(m.Text, "https://claude.ai/referral/NS6KRleu4Q") {
-		t.Fatalf("expected five passes, the original and every code: %+v", m)
+	rows := m.Reply.Rows
+	if len(rows) != 4 || rows[2][0].URL != p.url || !strings.Contains(m.Text, "https://claude.ai/referral/NS6KRleu4Q") {
+		t.Fatalf("expected six passes, the original and every code: %+v", m)
 	}
-	for i, row := range m.Reply.Rows[:5] {
-		if row[0].Text != fmt.Sprintf("Buka pass %d", i+1) || row[0].URL != strings.Split(p.links[i], "?")[0] {
-			t.Errorf("unexpected pass button %d: %+v", i+1, row)
+	for i, pass := range append(rows[0], rows[1]...) {
+		if pass.Text != fmt.Sprintf("Pass %d", i+1) || pass.URL != strings.Split(p.links[i], "?")[0] {
+			t.Errorf("unexpected pass button %d: %+v", i+1, pass)
 		}
+	}
+	// Telegram refuses broken HTML, and a refused alert is lost.
+	m = notification(item{source: "RSS <b>", route: "RSS/Atom a&b", url: "https://forum.example/t?id=1&p=2", codes: []string{"NS6KRleuZQ"}}, p.at)
+	if !strings.Contains(m.Text, `<b><a href="https://forum.example/t?id=1&amp;p=2">RSS &lt;b&gt;</a></b>`) || !strings.Contains(m.Text, "via RSS/Atom a&amp;b") {
+		t.Errorf("unescaped alert: %s", m.Text)
 	}
 }
 
@@ -155,7 +161,7 @@ func TestUnseenMixed(t *testing.T) {
 	if !reflect.DeepEqual(fresh, requireSignal(t, p)) {
 		t.Fatalf("expected only the second code and its key, got %+v", fresh)
 	}
-	want := [][]button{{{Text: "Buka pass", URL: next}}, {{Text: "Buka postingan asli", URL: p.url}}, feedbackButtons}
+	want := [][]button{{{Text: "Buka pass", URL: next}, {Text: "Postingan asli", URL: p.url}}, feedbackButtons}
 	if m := notification(*fresh, p.at); !reflect.DeepEqual(m.Reply.Rows, want) {
 		t.Fatalf("unexpected new pass buttons: %+v", m.Reply.Rows)
 	}

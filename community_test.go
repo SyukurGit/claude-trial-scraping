@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,45 +10,6 @@ import (
 	"testing/synctest"
 	"time"
 )
-
-func TestCommunityDiscoveryDoesNotPublishUnknownHosts(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		now := time.Now()
-		p, _ := loadPerformance("")
-		base, _ := url.Parse("https://www.google.com/alerts/feeds/1/2")
-		feed := feedSpec{base: base, platform: "Komunitas"}
-		for _, tc := range []struct {
-			target, want string
-		}{
-			{"https://www.nodeloc.com/t/topic/1337?track=a", "https://www.nodeloc.com/t/topic/1337"},
-			{"https://reddit.com/r/ClaudeAI/comments/xy/", "https://www.reddit.com/r/ClaudeAI/comments/xy/"},
-			{"https://t.me/s/xanllu/32", "https://t.me/xanllu/32"},
-			{"https://unknown.test/gift?track=a", ""},
-			{"https://linux.do/redirect?url=https://evil.test", ""},
-		} {
-			raw := `<feed><entry><title>https://claude.ai/referral/NS6KRleuZQ</title><published>` + now.UTC().Format(time.RFC3339) + `</published><link href="https://www.google.com/url?url=` + url.QueryEscape(tc.target) + `"/></entry></feed>`
-			var link string
-			err := parseFeed(strings.NewReader(raw), feed, func(entry post) {
-				it, reason := classify(entry, now)
-				p.discover(entry, now, it, reason)
-				if it != nil {
-					link = it.url
-				}
-			})
-			if err != nil || link != tc.want {
-				t.Fatalf("original post %q, want %q: %v", link, tc.want, err)
-			}
-		}
-		text := p.communities()
-		if !strings.Contains(text, "unknown[.]test") || !strings.Contains(text, "r/ClaudeAI") || strings.Contains(text, "https:") || strings.Contains(text, "track=") {
-			t.Fatal(text)
-		}
-		time.Sleep(performanceWindow)
-		if strings.Contains(p.communities(), "unknown") {
-			t.Fatal("retained an expired community")
-		}
-	})
-}
 
 func TestCommunityDeliveryFeedbackAndReview(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -66,7 +26,7 @@ func TestCommunityDeliveryFeedbackAndReview(t *testing.T) {
 				return 200, `{"ok":true,"result":true}`
 			}
 			var msg message
-			if !strings.HasSuffix(r.URL.Path, "/sendMessage") || json.NewDecoder(r.Body).Decode(&msg) != nil || msg.Silent || strings.Contains(msg.Text, "12345678") || !strings.Contains(msg.Text, "NS6KRleuZQ") || msg.Reply.Rows[2][0].Data != "vote:ok" {
+			if !strings.HasSuffix(r.URL.Path, "/sendMessage") || json.NewDecoder(r.Body).Decode(&msg) != nil || !msg.Silent || strings.Contains(msg.Text, "12345678") || !strings.Contains(msg.Text, "NS6KRleuZQ") || msg.Reply.Rows[1][0].Data != "vote:ok" {
 				t.Errorf("unexpected alert or menu edit: %v", msg)
 			}
 			sent++
@@ -77,7 +37,7 @@ func TestCommunityDeliveryFeedbackAndReview(t *testing.T) {
 		p.text = "claude.ai/referral/12345678 claude.ai/referral/NS6KRleuZQ"
 		for range 2 {
 			it := requireSignal(t, p)
-			it.route = "Threads"
+			it.route = "Threads (web)"
 			if err := drainAlert(t, tg, *it); err != nil {
 				t.Fatal(err)
 			}
@@ -89,9 +49,17 @@ func TestCommunityDeliveryFeedbackAndReview(t *testing.T) {
 		tg.handle(t.Context(), &tap, nil)
 		tap.Callback.From.ID = 23
 		tg.handle(t.Context(), &tap, nil)
-		text := perf.report(nil)
-		if sent != 1 || votes != 1 || !strings.Contains(text, "berhasil 1") || !strings.Contains(text, "1 alert · 1 kode unik") {
+		text := perf.report()
+		if sent != 1 || votes != 1 || !strings.Contains(text, "1 berhasil") || !strings.Contains(text, "1 alert</b> · 1 kode unik") {
 			t.Fatalf("invalid delivery attribution: %d sends, %d votes, %s", sent, votes, text)
+		}
+		restarted := &telegram{path: tg.path, seen: make(map[string]int64), perf: perf}
+		if err := restarted.load(); err != nil {
+			t.Fatal(err)
+		}
+		const card = `<b><a href="https://www.threads.com/@test/post/xyz">Threads · test</a></b>` + "\nhttps://claude.ai/referral/NS6KRleuZQ\nvia web · 0 dtk lalu · berhasil"
+		if text := restarted.passText(); !strings.Contains(text, card) {
+			t.Fatalf("lost the pass, its origin or its rating on restart: %s", text)
 		}
 		if strings.Count(tg.review.text(p.at), "12345678") != 1 || strings.Contains(tg.review.text(p.at.Add(reviewAge)), "12345678") {
 			t.Fatal("private review leaked, repeated or missing")
@@ -131,12 +99,12 @@ func TestCommunityRankingByDistinctLinks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		report := perf.communities()
+		report := perf.communities(5)
 		if !strings.Contains(report, "2 link") || !strings.Contains(report, "1 link") || strings.Index(report, "grup first") >= strings.Index(report, "grup second") {
 			t.Fatal(report)
 		}
 		time.Sleep(performanceWindow - 2*time.Hour)
-		if report := perf.communities(); strings.Contains(report, "2 link") || !strings.Contains(report, "grup first") {
+		if report := perf.communities(5); strings.Contains(report, "2 link") || !strings.Contains(report, "grup first") {
 			t.Fatal("old links survived a newer post: " + report)
 		}
 	})

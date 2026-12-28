@@ -70,7 +70,6 @@ func (r alertRoute) name() string { return r.platform + r.variant + alertSuffix 
 var alertRoutes = [...]alertRoute{
 	{"Facebook", "", "RADAR_FB_RSS"},
 	{"Facebook", " link grup", "RADAR_FB_LINKS_RSS"},
-	{"Komunitas", "", "RADAR_DISCOVERY_RSS"},
 }
 
 var (
@@ -186,13 +185,7 @@ func (e *feedEntry) post(feed feedSpec) post {
 		p.source = feed.platform
 		for _, link := range e.Links {
 			if link.Rel == "" || link.Rel == "alternate" {
-				raw := strings.TrimSpace(link.Href)
-				if feed.platform == "Komunitas" {
-					p.source, p.url = communityPost(raw)
-				} else {
-					p.url = alertPermalink(feed.platform, raw)
-				}
-				if p.url != "" {
+				if p.url = alertPermalink(feed.platform, strings.TrimSpace(link.Href)); p.url != "" {
 					break
 				}
 			}

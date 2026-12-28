@@ -16,20 +16,20 @@ func TestStatusPageIsLoopbackOnlyAndRedacted(t *testing.T) {
 			t.Errorf("validStatusAddr(%q) = %v", addr, err)
 		}
 	}
-	b := newStatusBoard([]source{{name: "Mastodon"}, {name: "Facebook 1234567890"}, {name: "RSS/Atom intranet.corp.example"}})
+	b := newStatusBoard([]source{{name: "Threads (web)"}, {name: "Facebook 1234567890"}, {name: "RSS/Atom intranet.corp.example"}})
 	get := func(path string) (int, string) {
 		rec := httptest.NewRecorder()
 		b.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		return rec.Code, rec.Body.String()
 	}
-	b.set("Mastodon", "ok", checkInfo{})
-	b.alert("Mastodon")
+	b.set("Threads (web)", "ok", checkInfo{})
+	b.alert("Threads (web)")
 	if code, body := get("/healthz"); code != http.StatusOK {
 		t.Fatalf("healthy radar reported %d %s", code, body)
 	}
 	b.set("Facebook 1234567890", "berhenti", checkInfo{code: 403})
 	code, body := get("/")
-	if code != http.StatusOK || !strings.Contains(body, `"degraded"`) || !strings.Contains(body, "Mastodon") || strings.Contains(body, "1234567890") || strings.Contains(body, "intranet") {
+	if code != http.StatusOK || !strings.Contains(body, `"degraded"`) || !strings.Contains(body, "Threads (web)") || strings.Contains(body, "1234567890") || strings.Contains(body, "intranet") {
 		t.Fatalf("status page leaks or hides state: %s", body)
 	}
 	if code, body := get("/healthz"); code != http.StatusOK || body != "degraded\n" {
@@ -43,8 +43,8 @@ func TestStatusPageIsLoopbackOnlyAndRedacted(t *testing.T) {
 
 func TestHealthDownOnlyWhenEveryRouteFails(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b := newStatusBoard([]source{{name: "Mastodon"}, {name: "Threads (web)"}})
-		b.set("Mastodon", "gagal", checkInfo{})
+		b := newStatusBoard([]source{{name: yahooName}, {name: "Threads (web)"}})
+		b.set(yahooName, "gagal", checkInfo{})
 		b.set("Threads (web)", "ok", checkInfo{})
 		time.Sleep(unhealthyAfter)
 		if got := b.health(); got != "degraded" {
@@ -62,19 +62,19 @@ func TestHealthDownOnlyWhenEveryRouteFails(t *testing.T) {
 	})
 }
 
-func TestStatusBudgetAndFallback(t *testing.T) {
+func TestStatusBudgetPauseDegradesOnly(t *testing.T) {
 	live := source{name: "Bluesky (live Zstd)"}
-	search := blueskySearch("Bluesky (domain)", "claude")
-	b := newStatusBoard([]source{live, search})
+	b := newStatusBoard([]source{live, {name: "Threads (web)"}})
+	b.set("Threads (web)", "ok", checkInfo{})
 	b.set(live.name, "jeda kuota", checkInfo{})
 	r := httptest.NewRecorder()
 	b.ServeHTTP(r, httptest.NewRequest(http.MethodGet, "/healthz", nil))
-	if r.Code != http.StatusOK || r.Body.String() != "degraded\n" || b.interval(search) != 30*time.Second {
-		t.Fatalf("quota pause mishandled: %d %s, %s", r.Code, r.Body, b.interval(search))
+	if r.Code != http.StatusOK || r.Body.String() != "degraded\n" {
+		t.Fatalf("quota pause mishandled: %d %s", r.Code, r.Body)
 	}
 	b.set(live.name, "ok", checkInfo{})
-	if b.health() != "ok" || b.interval(search) != time.Minute {
-		t.Fatal("recovery did not reset search interval and health")
+	if b.health() != "ok" {
+		t.Fatal("recovery did not reset health")
 	}
 }
 

@@ -88,7 +88,6 @@ func TestSignalOriginalPostHosts(t *testing.T) {
 		ok                        bool
 	}{
 		{"Bluesky", "https://bsky.app/profile/did:plc:abc/post/xyz", "", true},
-		{"Mastodon", "https://mastodon.social/@alice@example.org/123", "", true},
 		{"X", "https://x.com/i/status/2251799813685248001", "", true},
 		{"Facebook", "https://www.facebook.com/post/xyz", "", true},
 		{"Threads", "https://threads.net/@test/post/xyz", "", true},
@@ -247,10 +246,11 @@ func TestSignalAgeBoundaries(t *testing.T) {
 		label       string
 	}{
 		{"Threads", p.url, -30 * time.Second, "0 dtk"},
-		{"Threads", p.url, 119999 * time.Millisecond, "119 dtk"},
-		{"Threads", p.url, alertAge - time.Millisecond, "2 mnt"},
-		{"Facebook", "https://www.facebook.com/groups/1/posts/2/", slowAlertAge - time.Millisecond, "4 mnt"},
-		{"Reddit", "https://www.reddit.com/r/claude/comments/abc/", slowAlertAge - time.Millisecond, "4 mnt"},
+		{"Threads", p.url, 119999 * time.Millisecond, "2 mnt"},
+		{"Threads", p.url, alertAge - time.Millisecond, "2 mnt 30 dtk"},
+		{"Facebook", "https://www.facebook.com/groups/1/posts/2/", slowAlertAge - time.Millisecond, "5 mnt"},
+		{"Reddit", "https://www.reddit.com/r/claude/comments/abc/", slowAlertAge - time.Millisecond, "5 mnt"},
+		{"note.com", "https://note.com/user/n/n1a", noteAlertAge - time.Millisecond, "30 mnt"},
 	} {
 		p.source, p.url = tc.source, tc.url
 		now := p.at.Add(tc.age)
@@ -258,7 +258,7 @@ func TestSignalAgeBoundaries(t *testing.T) {
 		if it == nil {
 			t.Fatalf("rejected %s post aged %v", tc.source, tc.age)
 		}
-		if m := notification(*it, now); m.Silent || !strings.Contains(m.Text, tc.label+" lalu") {
+		if m := notification(*it, now); m.Silent != (tc.source == "Threads") || !strings.Contains(m.Text, tc.label+" lalu") {
 			t.Errorf("unexpected notification at %v: %+v", tc.age, m)
 		}
 		if candidate(p, p.at.Add(maxAge(p.source))) != nil {
