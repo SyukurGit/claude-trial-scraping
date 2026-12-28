@@ -1,10 +1,15 @@
-// Runs next to Chrome, on the server or a box: node fbscan.mjs MAX_AGE_SECONDS GROUP_ID...
-// Reads the newest posts of each Facebook group in a signed-in Chrome through
-// its local DevTools port, then prints gzip+base64 JSON.
+// Runs next to Chrome, on the server or a box:
+// node fbscan.mjs MAX_AGE_SECONDS GROUP_ID... GROUP/POST_ID...
+// Reads the newest posts of each Facebook group, and the newest comments on
+// each given post, in a signed-in Chrome through its local DevTools port. Then
+// prints gzip+base64 JSON.
 import { gzipSync } from "node:zlib";
 
-const [maxAge, ...groups] = process.argv.slice(2);
+const [maxAge, ...targets] = process.argv.slice(2);
+const groups = targets.filter((t) => !t.includes("/"));
+const threads = targets.filter((t) => t.includes("/"));
 const since = Date.now() / 1000 - Number(maxAge);
+const referral = /^https:\/\/\S*claude\.ai\S*referral/i;
 // Stay well inside the caller's timeout so a slow feed still returns the rest.
 const deadline = Date.now() + 60000;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -43,7 +48,7 @@ function story(node, group) {
   const links = new Set();
   const visit = (o, key) => {
     if (typeof o === "string") {
-      if (/^https:\/\/\S*claude\.ai\S*referral/i.test(o)) links.add(o);
+      if (referral.test(o)) links.add(o);
       return;
     }
     if (!o || typeof o !== "object" || key === "feedback" || o.__typename === "Comment") return;
@@ -58,17 +63,69 @@ function story(node, group) {
   };
   visit(node, "");
   url ||= `https://www.facebook.com/groups/${group}/posts/${node.post_id}/`;
-  // Long output loses its middle in the shell. Without a link, only text that
-  // may hold a written-out link or a labelled code is worth sending.
-  let text = texts.join("\n").slice(0, 3000);
-  if (!links.size && !/referral|pass|invite|邀请码|招待コード|[\u200b-\u200d\u2060\ufeff]/i.test(text)) text = "";
-  return { url, at, text, links: [...links].slice(0, 20) };
+  return { url, at, text: texts.join("\n").slice(0, 3000), links: [...links].slice(0, 20) };
 }
 
 function stories(o, add) {
   if (!o || typeof o !== "object") return;
   if (o.__typename === "Story" && typeof o.post_id === "string") return add(o);
   for (const v of Array.isArray(o) ? o : Object.values(o)) stories(v, add);
+}
+
+// Replies sit under feedback, and a reply can nest the comment it answers:
+// neither one's links belong to this comment or share its time.
+function comment(node, thread) {
+  const links = new Set();
+  const visit = (o, key) => {
+    if (typeof o === "string") {
+      if (referral.test(o)) links.add(o);
+      return;
+    }
+    if (!o || typeof o !== "object" || key === "feedback" || (o !== node && o.__typename === "Comment")) return;
+    for (const [k, v] of Object.entries(o)) visit(v, k);
+  };
+  visit(node, "");
+  const url = `https://www.facebook.com/groups/${thread.replace("/", "/posts/")}/?comment_id=${node.legacy_fbid}`;
+  return { url, at: node.created_time, text: (node.body?.text ?? "").slice(0, 3000), links: [...links].slice(0, 20) };
+}
+
+function comments(o, add) {
+  if (!o || typeof o !== "object") return;
+  if (o.__typename === "Comment" && o.legacy_fbid && typeof o.created_time === "number") add(o);
+  for (const v of Array.isArray(o) ? o : Object.values(o)) comments(v, add);
+}
+
+const pageData = (html) => [...html.matchAll(/<script type="application\/json"[^>]*>(.*?)<\/script>/gs)].map((m) => m[1]);
+const decode = (b) => (b.base64Encoded ? Buffer.from(b.body, "base64").toString() : b.body);
+
+// The post's own document carries its comments, so there is no need to wait
+// for the page to render.
+async function scanThread(thread) {
+  const { targetId } = await send("Target.createTarget", { url: "about:blank", newWindow: true });
+  try {
+    const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
+    const loaded = new Promise((resolve) => {
+      let id;
+      handlers.set(sessionId, ({ method, params: p }) => {
+        if (method === "Network.requestWillBeSent" && p.type === "Document" && p.frameId === targetId) id = p.requestId;
+        if (method === "Network.loadingFinished" && p.requestId === id) resolve(id);
+      });
+    });
+    await send("Network.enable", {}, sessionId);
+    await send("Page.navigate", { url: `https://www.facebook.com/groups/${thread.replace("/", "/posts/")}/` }, sessionId);
+    const requestId = await Promise.race([loaded, sleep(10000)]);
+    const found = new Map();
+    for (const blob of pageData(decode(await send("Network.getResponseBody", { requestId }, sessionId)))) {
+      try {
+        comments(JSON.parse(blob), (node) => found.set(node.legacy_fbid, comment(node, thread)));
+      } catch {}
+    }
+    return [...found.values()].filter((c) => c.at >= since);
+  } catch {
+    return []; // Deleted or slow posts are tried again on the next scan.
+  } finally {
+    await send("Target.closeTarget", { targetId }).catch(() => {});
+  }
 }
 
 // The page carries the first post; the feed query streams three more per
@@ -86,9 +143,7 @@ async function scan(group) {
     let pages = 0;
     let recent = 0;
     const read = (body, page) => {
-      const blobs = page
-        ? body.replace(/^for \(;;\);/, "").split("\n")
-        : [...body.matchAll(/<script type="application\/json"[^>]*>(.*?)<\/script>/gs)].map((m) => m[1]);
+      const blobs = page ? body.replace(/^for \(;;\);/, "").split("\n") : pageData(body);
       for (const blob of blobs) {
         try {
           stories(JSON.parse(blob), (node) => {
@@ -112,7 +167,7 @@ async function scan(group) {
         const page = open.get(p.requestId);
         reads.push(
           (method === "Network.loadingFinished" ? send("Network.getResponseBody", { requestId: p.requestId }, sessionId) : Promise.reject())
-            .then((b) => read(b.base64Encoded ? Buffer.from(b.body, "base64").toString() : b.body, page), () => {})
+            .then((b) => read(decode(b), page), () => {})
             .finally(() => open.delete(p.requestId)),
         );
       }
@@ -157,6 +212,10 @@ for (const group of signedIn ? groups : []) {
   // Every other group would hit the same login wall.
   if (results.at(-1).wall) break;
 }
-ws.close();
 const wall = signedIn ? results.find((r) => r.wall)?.wall : "login";
-process.stdout.write(gzipSync(JSON.stringify({ wall: wall || "", groups: results })).toString("base64"));
+const answers = [];
+for (const thread of signedIn && !wall ? threads : []) {
+  if (Date.now() < deadline) answers.push(...(await scanThread(thread)));
+}
+ws.close();
+process.stdout.write(gzipSync(JSON.stringify({ wall: wall || "", groups: results, comments: answers })).toString("base64"));

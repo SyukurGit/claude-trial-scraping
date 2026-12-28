@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -38,21 +39,28 @@ func TestLocalFacebookPoll(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	replies := []string{
-		boxOutput(t, fmt.Sprintf(`{"wall":"","groups":[{"group":"2","posts":[{"url":"https://www.facebook.com/groups/2/posts/3/","at":%d,"text":"Claude guest pass","links":["https://claude.ai/referral/AbCdEf1234"]}]}]}`, time.Now().Unix())),
-		boxOutput(t, `{"wall":"checkpoint","groups":[]}`),
-		"", // Chrome died, for example at its memory limit.
+	now := time.Now().Unix()
+	exchanges := []struct{ request, reply string }{
+		{"300 1 2\n", boxOutput(t, fmt.Sprintf(`{"wall":"","groups":[{"group":"2","posts":[
+			{"url":"https://www.facebook.com/groups/2/posts/3/","at":%d,"text":"Claude guest pass","links":["https://claude.ai/referral/AbCdEf1234"]},
+			{"url":"https://www.facebook.com/groups/some.name/posts/9/","at":%[1]d,"text":"e cần mua claude gói 7 ngày ai có pass cho e với ạ","links":[]},
+			{"url":"https://www.facebook.com/groups/2/posts/5/","at":%[1]d,"text":"Claude Code ra bản mới","links":[]}]}]}`, now))},
+		// The request for a pass is reopened, and its answer is a post of its own.
+		{"300 1 2 some.name/9\n", boxOutput(t, fmt.Sprintf(`{"wall":"","groups":[{"group":"2","posts":[]}],"comments":[
+			{"url":"https://www.facebook.com/groups/some.name/posts/9/?comment_id=11","at":%d,"text":"Mình có mã xài thử claude pro 1 tuần free nè https://claude.ai/referral/FIVdwJhhiA?s=ios","links":[]}]}`, now))},
+		{"300 1 2 some.name/9\n", boxOutput(t, `{"wall":"checkpoint","groups":[]}`)},
+		{"300 1 2 some.name/9\n", ""}, // Chrome died, for example at its memory limit.
 	}
 	go func() {
-		for _, reply := range replies {
+		for _, want := range exchanges {
 			conn, err := listener.Accept()
 			if err != nil {
 				return
 			}
-			if line, err := bufio.NewReader(conn).ReadString('\n'); err != nil || line != "300 1 2\n" {
-				t.Errorf("request %q, %v", line, err)
+			if line, err := bufio.NewReader(conn).ReadString('\n'); err != nil || line != want.request {
+				t.Errorf("request %q, want %q, %v", line, want.request, err)
 			}
-			io.WriteString(conn, reply)
+			io.WriteString(conn, want.reply)
 			conn.Close()
 		}
 	}()
@@ -60,15 +68,50 @@ func TestLocalFacebookPoll(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got []post
-	if err := feed.run(t.Context(), func(p post) { got = append(got, p) }); err != nil || len(got) != 1 || candidate(got[0], time.Now()) == nil {
-		t.Fatalf("got %v and %+v", err, got)
+	var alerts []string
+	collect := func(p post) {
+		if it := candidate(p, time.Now()); it != nil {
+			alerts = append(alerts, it.url)
+		}
+	}
+	for range 2 {
+		if err := feed.run(t.Context(), collect); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := []string{"https://www.facebook.com/groups/2/posts/3/", "https://www.facebook.com/groups/some.name/posts/9/?comment_id=11"}; !slices.Equal(alerts, want) {
+		t.Fatalf("alerts %v, want %v", alerts, want)
 	}
 	if err := feed.run(t.Context(), nil); statusCode(err) != http.StatusUnauthorized || failureReason(err) != "facebook_checkpoint" || !feed.keyed {
 		t.Fatalf("a checkpoint must stop the route: %v", err)
 	}
 	if err := feed.run(t.Context(), nil); err == nil || statusCode(err) != 0 {
 		t.Fatalf("a crashed scan must be retried: %v", err)
+	}
+}
+
+func TestPassThreads(t *testing.T) {
+	now := time.Now()
+	var threads passThreads
+	add := func(id string, age time.Duration, text string) {
+		threads.add(post{url: "https://www.facebook.com/groups/1/posts/" + id + "/", at: now.Add(-age), text: text})
+	}
+	for i, text := range []string{
+		"mấy bác cho em hỏi điều kiện để có mã claude 7 ngày share cho bạn bè", "ใครมีลิงก์เชิญ Claude บ้างครับ",
+		"¿Alguien tiene un pase de Claude?", "Anyone got a guest pass?",
+	} {
+		id := strconv.Itoa(i + 1)
+		add(id, time.Duration(10-i)*time.Minute, text)
+		add(id, time.Duration(10-i)*time.Minute, text) // Seen again by the next scan.
+	}
+	add("8", 0, "Chia sẻ mã nguồn dự án Claude Code")
+	add("9", threadAge-time.Minute, "Anyone got a guest pass?")
+	if got, want := threads.open(now), []string{"1/4", "1/3", "1/2"}; !slices.Equal(got, want) {
+		t.Fatalf("open %v, want the newest %v", got, want)
+	}
+	threads.open(now.Add(threadAge - 9*time.Minute))
+	if len(threads) != 2 {
+		t.Fatalf("expired threads stay open: %+v", threads)
 	}
 }
 
@@ -137,8 +180,12 @@ func TestBoxFacebookPoll(t *testing.T) {
 				return res
 			})
 			t.Cleanup(func() { client.Transport = previous })
+			feed, err := facebookSource("", "cb_test", "1,2")
+			if err != nil {
+				t.Fatal(err)
+			}
 			var got []post
-			err := boxFacebook("cb_test", []string{"1", "2"})(t.Context(), func(p post) { got = append(got, p) })
+			err = feed.run(t.Context(), func(p post) { got = append(got, p) })
 			if !slices.Equal(calls, tc.calls) {
 				t.Fatalf("calls %v, want %v", calls, tc.calls)
 			}

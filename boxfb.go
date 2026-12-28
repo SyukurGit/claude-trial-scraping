@@ -21,21 +21,21 @@ var boxExit = regexp.MustCompile(`\[exit status (\d+)\]`)
 // A box by Simular is a Linux desktop whose Chrome stays signed in to
 // Facebook. Each poll wakes it over MCP, runs the scanner in its shell and
 // hibernates it again: the box bills every second it is awake.
-func boxFacebook(key string, groups []string) func(context.Context, func(post)) error {
+func boxScan(key string) func(context.Context, string) (string, error) {
 	// The scanner travels with every poll, so the box keeps no radar state.
-	command := "cat > /tmp/claude-radar-fb.mjs <<'CLAUDE_RADAR_EOF'\n" + fbScanner + "\nCLAUDE_RADAR_EOF\nnode /tmp/claude-radar-fb.mjs " + scanArgs(groups)
-	return func(ctx context.Context, emit func(post)) error {
+	script := "cat > /tmp/claude-radar-fb.mjs <<'CLAUDE_RADAR_EOF'\n" + fbScanner + "\nCLAUDE_RADAR_EOF\nnode /tmp/claude-radar-fb.mjs "
+	return func(ctx context.Context, targets string) (string, error) {
 		c := &boxClient{key: key}
 		defer c.close()
 		if err := c.open(ctx); err != nil {
-			return err
+			return "", err
 		}
 		var box struct {
 			State      string `json:"state"`
 			RetryAfter int64  `json:"retry_after_s"`
 		}
 		if err := c.tool(ctx, "box_status", nil, 30*time.Second, &box); err != nil {
-			return err
+			return "", err
 		}
 		if box.State != "running" {
 			// Hibernate only a box this poll woke: a running one may be in use.
@@ -48,17 +48,15 @@ func boxFacebook(key string, groups []string) func(context.Context, func(post)) 
 				}
 			}()
 			if err := c.tool(ctx, "box_ensure", map[string]any{"wait": true}, 90*time.Second, &box); err != nil {
-				return err
+				return "", err
 			}
 			if box.State != "running" {
-				return &httpFailure{status: http.StatusServiceUnavailable, delay: time.Duration(box.RetryAfter) * time.Second, reason: "box_queued"}
+				return "", &httpFailure{status: http.StatusServiceUnavailable, delay: time.Duration(box.RetryAfter) * time.Second, reason: "box_queued"}
 			}
 		}
 		var out string
-		if err := c.tool(ctx, "shell", map[string]any{"command": command, "timeout_s": 110}, 120*time.Second, &out); err != nil {
-			return err
-		}
-		return emitScan(out, emit)
+		err := c.tool(ctx, "shell", map[string]any{"command": script + targets, "timeout_s": 110}, 120*time.Second, &out)
+		return out, err
 	}
 }
 
