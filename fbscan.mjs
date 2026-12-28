@@ -1,11 +1,11 @@
-// Runs inside the box: node boxfb.mjs MAX_AGE_SECONDS GROUP_ID...
-// Reads the newest posts of each Facebook group in the box's signed-in Chrome
-// through its local DevTools port, then prints gzip+base64 JSON.
+// Runs next to Chrome, on the server or a box: node fbscan.mjs MAX_AGE_SECONDS GROUP_ID...
+// Reads the newest posts of each Facebook group in a signed-in Chrome through
+// its local DevTools port, then prints gzip+base64 JSON.
 import { gzipSync } from "node:zlib";
 
 const [maxAge, ...groups] = process.argv.slice(2);
 const since = Date.now() / 1000 - Number(maxAge);
-// Stay well inside the shell timeout so a slow feed still returns the rest.
+// Stay well inside the caller's timeout so a slow feed still returns the rest.
 const deadline = Date.now() + 60000;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
