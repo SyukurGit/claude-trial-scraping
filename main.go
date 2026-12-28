@@ -16,14 +16,10 @@ import (
 
 func sources(check bool) ([]source, error) {
 	feeds := []source{
-		{name: "X (Yahoo JP)", interval: 15 * time.Second, run: yahooRealtime()},
+		{name: yahooName, interval: 5 * time.Second, run: yahooRealtime()},
 		// Meta answered 429 after about 1,400 searches in 12 hours at 30s.
 		{name: "Threads (web)", interval: 2 * time.Minute, run: threadsWeb()},
 		{name: "Mastodon", interval: time.Minute, run: mastodon},
-		{name: "V2EX", interval: 90 * time.Second, run: v2ex},
-		v2Discussions(),
-		{name: "Hacker News", interval: 45 * time.Second, run: hackerNews},
-		hnDiscussions(),
 		// These scans stay independent so either can cover a dropped stream,
 		// a daily budget pause, or a late index entry missed by the other.
 		blueskySearch("Bluesky (domain)", "*&domain=claude.ai"),

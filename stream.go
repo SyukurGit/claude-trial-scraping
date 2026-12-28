@@ -127,7 +127,7 @@ func (j *jetstream) run(ctx context.Context, emit func(post)) (err error) {
 	defer decoder.Close()
 	endpoint := fmt.Sprintf("wss://%s/xrpc/network.bsky.jetstream.subscribeEvents?collections=app.bsky.feed.post&kinds=commit&zstdDictionary=%d&maxMessageSizeBytes=%d", host, id, frameLimit)
 	// Replaying posts too old to alert would only burn the daily budget.
-	if j.cursor < time.Now().Add(-staleAge).UnixMicro() {
+	if j.cursor < time.Now().Add(-alertAge).UnixMicro() {
 		j.cursor = 0
 	}
 	if j.cursor > 0 {

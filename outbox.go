@@ -38,7 +38,7 @@ func (t *telegram) enqueue(it item) error {
 	if fresh != nil {
 		fresh = unseen(*fresh, t.reserved)
 	}
-	if fresh == nil || now.Sub(it.at) >= staleAge {
+	if fresh == nil || now.Sub(it.at) >= maxAge(it.source) {
 		return nil
 	}
 	if t.logOnly {
@@ -89,7 +89,7 @@ func (t *telegram) next(now time.Time) (*queuedAlert, time.Time, error) {
 	before := len(t.pending)
 	for i := 0; i < len(t.pending); {
 		q := t.pending[i]
-		expires := q.At.Add(staleAge)
+		expires := q.At.Add(maxAge(q.Source))
 		if !now.Before(expires) {
 			t.remove(i)
 			t.board.drop()
@@ -136,8 +136,8 @@ func (t *telegram) finish(q *queuedAlert, messageID int64, err error) error {
 			}
 			if code == 403 {
 				// The owner blocked the bot. Exiting would only restart into the
-				// same refusal: retry rarely, report down and let alerts expire.
-				delay = max(delay, 10*time.Minute)
+				// same refusal: keep trying slowly, report down and let alerts expire.
+				delay = max(delay, time.Minute)
 			}
 			q.Attempts++
 			q.RetryAt = now.Add(delay)
@@ -237,10 +237,6 @@ func notification(it item, now time.Time) message {
 	if elapsed >= 120 {
 		elapsed, unit = elapsed/60, "mnt"
 	}
-	source := it.source
-	if strings.HasSuffix(it.route, alertSuffix) {
-		source += " · Google Alerts"
-	}
 	// Rebuild from the validated code, never from the raw referral URL.
 	links := make([]string, len(it.codes))
 	for i, code := range it.codes {
@@ -258,7 +254,7 @@ func notification(it item, now time.Time) message {
 	rows = append(rows, []button{{Text: "Buka postingan asli", URL: it.url}}, feedbackButtons)
 	// Telegram confirms before it opens a button, but not a link in the text.
 	return message{
-		Text:  fmt.Sprintf("🎟 Guest pass Claude · %s · %d %s lalu\n%s\nBelum dicek, bisa jadi sudah terpakai.", source, elapsed, unit, strings.Join(links, "\n")),
+		Text:  fmt.Sprintf("🎟 Guest pass Claude · %s · %d %s lalu\n%s\nBelum dicek, bisa jadi sudah terpakai.", it.source, elapsed, unit, strings.Join(links, "\n")),
 		Reply: &markup{Rows: rows}, Preview: &preview{Disabled: true},
 	}
 }

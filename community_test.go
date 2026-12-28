@@ -93,7 +93,7 @@ func TestCommunityDeliveryFeedbackAndReview(t *testing.T) {
 		if sent != 1 || votes != 1 || !strings.Contains(text, "berhasil 1") || !strings.Contains(text, "1 alert · 1 kode unik") {
 			t.Fatalf("invalid delivery attribution: %d sends, %d votes, %s", sent, votes, text)
 		}
-		if strings.Count(tg.review.text(p.at), "12345678") != 1 || strings.Contains(tg.review.text(p.at.Add(staleAge)), "12345678") {
+		if strings.Count(tg.review.text(p.at), "12345678") != 1 || strings.Contains(tg.review.text(p.at.Add(reviewAge)), "12345678") {
 			t.Fatal("private review leaked, repeated or missing")
 		}
 	})

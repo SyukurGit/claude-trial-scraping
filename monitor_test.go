@@ -128,22 +128,25 @@ func TestMonitorWeirHonorsRefusalAndAmbiguousSearch(t *testing.T) {
 	})
 }
 
-func TestMonitorDropsStaleWeirX(t *testing.T) {
+func TestMonitorDropsPostsTooOldToAlert(t *testing.T) {
+	const x, group = "https://x.com/i/status/1", "https://www.facebook.com/groups/1/posts/2/"
 	for _, tc := range []struct {
-		route string
-		age   time.Duration
-		sent  int
+		route, source, url string
+		age                time.Duration
+		sent               int
 	}{
-		{"X (Weir Free)", time.Minute, 1},
-		{"X (Weir Free)", time.Minute + time.Second, 0},
-		{"X (Yahoo JP)", time.Minute + time.Second, 1},
+		{weirName, "X", x, alertAge - time.Second, 1},
+		{weirName, "X", x, alertAge, 0},
+		{boxFacebookName, "Facebook", group, slowAlertAge - time.Second, 1},
+		{boxFacebookName, "Facebook", group, slowAlertAge, 0},
+		{"Facebook" + alertSuffix, "Facebook", group, 0, 0}, // Google's time is not the post's.
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			feed := source{name: tc.route, interval: weirInterval}
 			feed.run = func(_ context.Context, emit func(post)) error {
-				emit(post{source: "X", url: "https://x.com/i/status/1", at: time.Now().Add(-tc.age), text: "https://claude.ai/referral/aB0-cD_e12"})
+				emit(post{source: tc.source, url: tc.url, at: time.Now().Add(-tc.age), text: "https://claude.ai/referral/aB0-cD_e12"})
 				cancel()
 				return nil
 			}
@@ -154,6 +157,76 @@ func TestMonitorDropsStaleWeirX(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMonitorListsPostsDroppedForWording(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	feed := source{name: yahooName, interval: time.Second}
+	feed.run = func(_ context.Context, emit func(post)) error {
+		p := post{source: "X", url: "https://x.com/i/status/1", at: time.Now(), text: "Jual claude.ai/referral/NS6KRleuZQ"}
+		emit(p)
+		emit(p)
+		p.url, p.text = "https://x.com/i/status/2", "Claude itu bagus"
+		emit(p)
+		cancel()
+		return nil
+	}
+	tg := &telegram{logOnly: true, board: newStatusBoard([]source{feed})}
+	monitor(ctx, feed, tg, nil)
+	if text := tg.review.droppedText(); strings.Count(text, "status/1") != 1 || !strings.Contains(text, "X · habis") || strings.Contains(text, "status/2") {
+		t.Fatalf("want only the filtered post with a code, once: %s", text)
+	}
+}
+
+func TestCoverageWarnsOnceAboutQuietRoutesAndOddCodes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var notices []string
+		useTestTransport(t, func(r *http.Request) (int, string) {
+			var msg message
+			if json.NewDecoder(r.Body).Decode(&msg) != nil || !msg.Silent {
+				t.Error("a warning must not sound like a pass")
+			}
+			notices = append(notices, msg.Text)
+			return 200, `{"ok":true,"result":{"chat":{"type":"private","id":23},"message_id":1}}`
+		})
+		feeds := []source{{name: redlistenName}, {name: yahooName}, {name: "Mastodon"}}
+		tg := &telegram{endpoint: "https://api.telegram.org/bot42:test/", chat: 23, board: newStatusBoard(feeds)}
+		for _, feed := range feeds {
+			tg.board.set(feed.name, "ok", checkInfo{})
+		}
+		go tg.watchCoverage(ctx, feeds)
+		time.Sleep(12 * time.Hour)
+		tg.board.scan(yahooName, 1, time.Now(), false)
+		time.Sleep(13 * time.Hour)
+		synctest.Wait()
+		if len(notices) != 1 || !strings.Contains(notices[0], redlistenName) || tg.board.health() != "degraded" {
+			t.Fatalf("want one warning about the quiet webhook: %q", notices)
+		}
+		tg.board.scan(redlistenName, 2, time.Now(), true)
+		if tg.board.health() != "ok" {
+			t.Fatal("a new post did not clear the warning")
+		}
+		add := func(code, url string) { tg.review.add(oddCode{code: code, url: url, at: time.Now()}, time.Now()) }
+		for _, code := range strings.Fields("a b c d e f g h") {
+			add(code, "https://x.com/i/status/1")
+		}
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		if len(notices) != 1 {
+			t.Fatalf("one post full of odd codes looked like a new format: %q", notices)
+		}
+		for _, code := range strings.Fields("i j k l") {
+			add(code, "https://x.com/i/status/"+code)
+		}
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		if len(notices) != 2 || !strings.Contains(notices[1], "/janggal") {
+			t.Fatalf("want one warning about odd codes: %q", notices)
+		}
+	})
 }
 
 func TestWeirRefusalRetriesWhenCapacityReturns(t *testing.T) {

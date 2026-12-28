@@ -68,14 +68,8 @@ type alertRoute struct {
 func (r alertRoute) name() string { return r.platform + r.variant + alertSuffix }
 
 var alertRoutes = [...]alertRoute{
-	{"Threads", "", "RADAR_THREADS_RSS"},
-	{"Threads", " link", "RADAR_THREADS_LINKS_RSS"},
 	{"Facebook", "", "RADAR_FB_RSS"},
-	{"Facebook", " grup", "RADAR_FB_GROUPS_RSS"},
 	{"Facebook", " link grup", "RADAR_FB_LINKS_RSS"},
-	{"Facebook", " grup fokus", "RADAR_FB_FOCUS_RSS"},
-	{"X", "", "RADAR_X_RSS"},
-	{"Reddit", "", "RADAR_REDDIT_RSS"},
 	{"Komunitas", "", "RADAR_DISCOVERY_RSS"},
 }
 
@@ -279,9 +273,7 @@ func parseFeed(r io.Reader, feed feedSpec, emit func(post)) error {
 }
 
 func feedSources() ([]source, error) {
-	// The topic-specific Atom feed also covers posts pushed out of V2EX's
-	// short latest-topics window between polls.
-	urls := strings.Fields("https://www.v2ex.com/feed/claude.xml https://www.nodeloc.com/latest.rss " + env("RADAR_FEEDS"))
+	urls := strings.Fields(env("RADAR_FEEDS"))
 	platforms := make(map[string]alertRoute)
 	for _, cfg := range alertRoutes {
 		endpoint := env(cfg.key)
@@ -308,22 +300,19 @@ func feedSources() ([]source, error) {
 		}
 		route := platforms[endpoint]
 		feed := feedSpec{base: base, platform: route.platform}
-		name, interval := "RSS/Atom "+base.Hostname(), 3*time.Minute
-		if base.Host == "www.nodeloc.com" {
-			interval = time.Minute
-		}
+		name := "RSS/Atom " + base.Hostname()
 		run := func(ctx context.Context, emit func(post)) error {
 			return fetch(ctx, http.MethodGet, endpoint, nil, nil, func(r io.Reader) error { return parseFeed(r, feed, emit) })
 		}
 		if feed.platform != "" {
-			name, interval = route.name(), time.Minute
+			name = route.name()
 		} else {
 			for n := 2; names[name]; n++ {
 				name = "RSS/Atom " + base.Hostname() + " #" + strconv.Itoa(n)
 			}
 			names[name] = true
 		}
-		feeds = append(feeds, source{name: name, interval: interval, run: run})
+		feeds = append(feeds, source{name: name, interval: time.Minute, run: run})
 	}
 	return feeds, nil
 }

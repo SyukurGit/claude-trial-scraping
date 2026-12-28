@@ -16,12 +16,12 @@ const (
 	weirName     = "X (Weir Free)"
 	xQuery       = `(url:claude.ai/referral OR "claude.ai/referral") -filter:retweets`
 	weirInterval = 20 * time.Minute // Until the first search has read the credit balance.
-	weirXAge     = time.Minute      // Passes on X are claimed before a later alert helps.
-	weirWindow   = 15 * time.Minute // X counts its rate limits over this long.
+	weirGap      = time.Minute      // The shortest time between searches.
 	weirUsageURL = "https://api.weirapp.io/v1/usage"
 
 	// Yahoo indexes the t.co target, so url: finds Japanese posts linking a
 	// pass whatever their wording.
+	yahooName  = "X (Yahoo JP)"
 	yahooQuery = "url:claude.ai/referral"
 )
 
@@ -36,6 +36,7 @@ type weirUsage struct {
 	Available      int64  `json:"available"`
 	Balance        int64  `json:"balance"`
 	FreeGrant      struct {
+		Granted   int64  `json:"granted"`
 		Remaining int64  `json:"remaining"`
 		ResetsAt  string `json:"resetsAt"`
 	} `json:"freeGrant"`
@@ -45,7 +46,7 @@ type weirUsage struct {
 }
 
 // Return the affordable page size and the time one credit must cover until
-// the monthly reset.
+// the monthly reset, or zero while credits are ahead of the calendar.
 func freeWeirLimit(usage weirUsage, now time.Time) (int, time.Duration) {
 	// Paid packs may be debited first. Require an explicit active free tier and account for every credit.
 	grant, referral := usage.FreeGrant, usage.ReferralCredits.Remaining
@@ -54,14 +55,21 @@ func freeWeirLimit(usage weirUsage, now time.Time) (int, time.Duration) {
 		referral < 0 || referral > maxSafeInteger-grant.Remaining || usage.Balance != grant.Remaining+referral {
 		return 0, 0
 	}
-	untilReset := parseTime(grant.ResetsAt).Sub(now)
+	reset := parseTime(grant.ResetsAt)
+	untilReset := reset.Sub(now)
 	if untilReset <= 0 {
 		return 0, 0
 	}
 	left := min(grant.Remaining, usage.Available)
 	futurePolls := int64((untilReset - 1) / weirInterval)
-	limit := min(5, max(1, left-2*futurePolls-1))
-	return int(limit), untilReset / time.Duration(left)
+	limit := int(min(5, max(1, left-2*futurePolls-1)))
+	// Weir refuses most searches, and those are free. Pacing every search for
+	// the whole month left 80% of December's grant unused.
+	month := reset.Sub(reset.AddDate(0, -1, 0))
+	if grant.Granted > 0 && float64(left)/float64(grant.Granted) >= float64(untilReset)/float64(month) {
+		return limit, 0
+	}
+	return limit, untilReset / time.Duration(left)
 }
 
 type xResult struct {
@@ -154,47 +162,6 @@ func (h xHistory) publish(results []xResult, now time.Time, emit func(post)) {
 	}
 }
 
-// xWindow predicts when X's rate window reopens. At busy hours free accounts
-// use up their share within 20 seconds of that, so a search must arrive then.
-type xWindow struct {
-	next time.Time // The expected reopening.
-	full time.Time // When the window was last known to be used up.
-}
-
-// track learns from a search made at now and corrects a refusal's Retry-After.
-// Weir names the second the window reopens, or a whole window when it does not
-// know, which lands mid-window again and again; its estimate for the free
-// share can overshoot too. So never wait past the expected reopening, search
-// every 10 seconds around it, then once a minute until the window shows
-// itself. Refused searches are free.
-func (w *xWindow) track(err error, now time.Time) {
-	var refusal *httpFailure
-	errors.As(err, &refusal)
-	switch {
-	case failureReason(err) == "source_capacity":
-		w.full = now
-		if refusal.delay < weirWindow {
-			w.next = now.Add(refusal.delay)
-			w.full = w.next
-		}
-	case (err == nil || failureReason(err) == "free_capacity") && !w.full.IsZero():
-		// It reopened since. One-minute checks place that within a minute.
-		w.next, w.full = w.full.Add(weirWindow), time.Time{}
-	}
-	if refusal == nil || refusal.status != http.StatusTooManyRequests {
-		return
-	}
-	switch wait := w.next.Sub(now); {
-	case wait > 0:
-		refusal.delay = min(refusal.delay, wait)
-	case refusal.delay != weirWindow: // Weir knows.
-	case wait > -75*time.Second:
-		refusal.delay = 10 * time.Second
-	default:
-		refusal.delay = time.Minute
-	}
-}
-
 func weirSource(key string) source {
 	search := weirX()
 	headers := http.Header{"Authorization": {"Bearer " + key}}
@@ -202,7 +169,6 @@ func weirSource(key string) source {
 	average := 1.0
 	var delay atomic.Int64
 	delay.Store(int64(weirInterval))
-	var window xWindow
 	feed := source{name: weirName, interval: weirInterval, keyed: true}
 	feed.pollDelay = func() time.Duration { return time.Duration(delay.Load()) }
 	feed.run = func(ctx context.Context, emit func(post)) error {
@@ -218,16 +184,20 @@ func weirSource(key string) source {
 			return errors.New("pencarian dilewati: perlu akun Weir Free aktif dengan kuota gratis yang cukup")
 		}
 		count, err := search(ctx, headers, now, limit, emit)
-		window.track(err, now)
 		if err != nil {
+			// Capacity returns at no fixed time. Over five days, waits of 13
+			// minutes or more found it less than half as often per hour as
+			// checks every minute, and a refused search costs nothing.
+			var refusal *httpFailure
+			if errors.As(err, &refusal) && refusal.status == http.StatusTooManyRequests {
+				refusal.delay = min(refusal.delay, weirGap)
+			}
 			return err
 		}
 		// A successful search costs one credit plus every returned result,
 		// even duplicates and posts later discarded by the referral filter.
-		// Each one covers only the last weirXAge, so spend what is left of
-		// the grant on shorter gaps.
 		average += (float64(1+count) - average) / 8
-		delay.Store(int64(max(weirXAge, time.Duration(float64(perCredit)*average))))
+		delay.Store(int64(max(weirGap, time.Duration(float64(perCredit)*average))))
 		return nil
 	}
 	return feed
@@ -241,7 +211,7 @@ func weirX() func(context.Context, http.Header, time.Time, int, func(post)) (int
 			Sort  string `json:"sort"`
 			Limit int    `json:"limit"`
 			Since string `json:"since"`
-		}{xQuery, "latest", limit, now.Add(-weirXAge).Format(time.RFC3339Nano)}
+		}{xQuery, "latest", limit, now.Add(-alertAge).Format(time.RFC3339Nano)}
 		var results struct {
 			Data []xResult `json:"data"`
 		}

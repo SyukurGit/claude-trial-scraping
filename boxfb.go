@@ -47,7 +47,7 @@ func boxFacebookSource(key, groups string) (source, error) {
 	minutes := 15
 	if raw := env("RADAR_FB_BOX_MINUTES"); raw != "" {
 		n, err := strconv.Atoi(raw)
-		// Posts stay alertable for staleAge, so a poll must come well before it.
+		// Each scan reads only the last slowAlertAge: longer gaps cost less but skip posts.
 		if err != nil || n < 5 || n > 25 {
 			return source{}, errors.New("RADAR_FB_BOX_MINUTES harus bilangan bulat 5-25")
 		}
@@ -59,7 +59,7 @@ func boxFacebookSource(key, groups string) (source, error) {
 func boxFacebook(key string, groups []string) func(context.Context, func(post)) error {
 	// The scanner travels with every poll, so the box keeps no radar state.
 	command := "cat > /tmp/claude-radar-fb.mjs <<'CLAUDE_RADAR_EOF'\n" + boxScanner + "\nCLAUDE_RADAR_EOF\nnode /tmp/claude-radar-fb.mjs " +
-		strconv.Itoa(int(staleAge/time.Second)) + " " + strings.Join(groups, " ")
+		strconv.Itoa(int(slowAlertAge/time.Second)) + " " + strings.Join(groups, " ")
 	return func(ctx context.Context, emit func(post)) error {
 		c := &boxClient{key: key}
 		defer c.close()

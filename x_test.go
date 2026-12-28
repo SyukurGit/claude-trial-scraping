@@ -12,9 +12,8 @@ import (
 	"time"
 )
 
-func TestSocialXAndHackerNewsReferral(t *testing.T) {
+func TestSocialXReferral(t *testing.T) {
 	now := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
-	const link = "https://claude.ai/referral/aB0-cD_e12"
 	var result xResult
 	if err := json.Unmarshal([]byte(`{"id":"2251799813685248001","createdAt":"2026-10-01T10:00:00Z","text":"https://t.co/abc","entities":{"urls":["https://claude.ai/referral/aB0-cD_e12?s=android"]}}`), &result); err != nil {
 		t.Fatal(err)
@@ -23,16 +22,8 @@ func TestSocialXAndHackerNewsReferral(t *testing.T) {
 	if !ok || x.url != "https://x.com/i/status/2251799813685248001" {
 		t.Fatalf("X post: %+v", x)
 	}
-	hn, ok := hackerNewsPost(hnHit{
-		ObjectID: "123", CreatedAt: "2026-10-01T10:00:00Z",
-		CommentText: `<a href="` + strings.ReplaceAll(link, "/", "&#x2F;") + `">here</a>`,
-	})
-	if !ok || hn.url != "https://news.ycombinator.com/item?id=123" {
-		t.Fatalf("HN post: %+v", hn)
-	}
-	a, b := candidate(x, now), candidate(hn, now)
-	if a == nil || b == nil || !slices.Equal(a.codes, []string{"aB0-cD_e12"}) || !slices.Equal(a.keys, b.keys) {
-		t.Fatalf("expected one shared referral, X: %+v, HN: %+v", a, b)
+	if it := candidate(x, now); it == nil || !slices.Equal(it.codes, []string{"aB0-cD_e12"}) {
+		t.Fatalf("lost the link behind t.co: %+v", it)
 	}
 }
 
@@ -192,72 +183,75 @@ func TestWeirDoesNotSearchPaidAccount(t *testing.T) {
 	}
 }
 
-// At busy hours X's window opens for free accounts for a few seconds only.
-// Weir mostly does not know when, or names a time past the next reopening.
-func TestWeirHitsReopeningWindow(t *testing.T) {
+// Weir often does not know when capacity returns, or names a time far off.
+func TestWeirRetriesRefusedSearchEveryMinute(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Hour)
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		usage := fmt.Sprintf(`{"data":{"tier":"free","spendingPaused":false,"available":4500,"balance":4500,"freeGrant":{"remaining":4500,"resetsAt":%q}}}`,
 			time.Now().UTC().Add(10*24*time.Hour).Format(time.RFC3339))
-		const window = weirWindow + 2*time.Second // Reopenings drift.
-		opened := time.Now().Add(-7 * time.Minute)
-		served := make(map[time.Duration]bool)
-		searches := 0
+		start := time.Now()
+		var searches []time.Duration
 		useTestTransport(t, func(r *http.Request) (int, string) {
 			if r.URL.Path == "/v1/usage" {
 				return 200, usage
 			}
-			searches++
-			switch at := time.Since(opened); {
-			case at%window < 15*time.Second:
-				served[at/window] = true
-				return 200, `{"data":[]}`
-			case at%window < time.Minute:
+			searches = append(searches, time.Since(start))
+			switch len(searches) {
+			case 1:
+				return 429, `{"error":{"details":{"reason":"source_capacity"}}}`
+			case 2:
 				return 429, `{"error":{"details":{"reason":"free_capacity"}},"parameters":{"retry_after":890}}`
+			case 3:
+				return 429, `{"error":{"details":{"reason":"free_capacity"}},"parameters":{"retry_after":20}}`
 			}
-			return 429, `{"error":{"details":{"reason":"source_capacity"}}}`
+			cancel()
+			return 200, `{"data":[]}`
 		})
 		feed := weirSource("test")
 		monitor(ctx, feed, &telegram{logOnly: true, board: newStatusBoard([]source{feed})}, nil)
-		// The first reopening shows the rhythm; every later one must be hit.
-		for n := time.Duration(2); n <= 12; n++ {
-			if !served[n] {
-				t.Errorf("missed window %d", n)
-			}
-		}
-		if searches > 80 {
-			t.Errorf("%d searches in three hours", searches)
+		if want := []time.Duration{0, time.Minute, 2 * time.Minute, 2*time.Minute + 20*time.Second}; !slices.Equal(searches, want) {
+			t.Fatalf("searched at %v, want %v", searches, want)
 		}
 	})
 }
 
-func TestWeirSearchesOnlyTheLastMinute(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		usage := fmt.Sprintf(`{"data":{"tier":"free","spendingPaused":false,"available":4500,"balance":4500,"freeGrant":{"remaining":4500,"resetsAt":%q}}}`,
-			time.Now().UTC().Add(10*24*time.Hour).Format(time.RFC3339))
-		searches := 0
-		useTestTransport(t, func(r *http.Request) (int, string) {
-			if r.URL.Path == "/v1/usage" {
-				return 200, usage
+func TestWeirSearchWindowAndPace(t *testing.T) {
+	for _, tc := range []struct {
+		granted, left int
+		min, max      time.Duration
+	}{
+		// More of the grant than of the month is left: search at full pace.
+		{5000, 4500, time.Minute, time.Minute},
+		// 1,000 credits over ten days pay for one empty search every 14.4 minutes.
+		{5000, 1000, 14 * time.Minute, 15 * time.Minute},
+		{0, 4500, 3 * time.Minute, 4 * time.Minute}, // Unknown grant.
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			usage := fmt.Sprintf(`{"data":{"tier":"free","spendingPaused":false,"available":%d,"balance":%[1]d,"freeGrant":{"granted":%[2]d,"remaining":%[1]d,"resetsAt":%[3]q}}}`,
+				tc.left, tc.granted, time.Now().UTC().Add(10*24*time.Hour).Format(time.RFC3339))
+			searches := 0
+			useTestTransport(t, func(r *http.Request) (int, string) {
+				if r.URL.Path == "/v1/usage" {
+					return 200, usage
+				}
+				var search struct {
+					Query string
+					Since time.Time
+				}
+				if err := json.NewDecoder(r.Body).Decode(&search); err != nil || search.Query != xQuery || time.Since(search.Since) != alertAge {
+					t.Errorf("unexpected search: %+v, %v", search, err)
+				}
+				searches++
+				return 200, `{"data":[]}`
+			})
+			feed := weirSource("test")
+			if err := feed.run(t.Context(), func(post) {}); err != nil || searches != 1 {
+				t.Fatalf("%d searches, %v", searches, err)
 			}
-			var search struct {
-				Query string
-				Since time.Time
+			if delay := feed.pollDelay(); delay < tc.min || delay > tc.max {
+				t.Errorf("%d of %d credits: searching every %v", tc.left, tc.granted, delay)
 			}
-			if err := json.NewDecoder(r.Body).Decode(&search); err != nil || search.Query != xQuery || time.Since(search.Since) != weirXAge {
-				t.Errorf("unexpected search: %+v, %v", search, err)
-			}
-			searches++
-			return 200, `{"data":[]}`
 		})
-		feed := weirSource("test")
-		if err := feed.run(t.Context(), func(post) {}); err != nil || searches != 1 {
-			t.Fatalf("%d searches, %v", searches, err)
-		}
-		// 4,500 credits over ten days pay for one empty search every 3.2 minutes.
-		if delay := feed.pollDelay(); delay < 3*time.Minute || delay > 4*time.Minute {
-			t.Fatalf("credits would run out or go unused: every %v", delay)
-		}
-	})
+	}
 }

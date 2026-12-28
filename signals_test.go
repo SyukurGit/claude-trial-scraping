@@ -46,7 +46,7 @@ func TestSignalCanonicalReferrals(t *testing.T) {
 	if !slices.Equal(got.codes, []string{"aB0-cD_e12", "ab0-cd_e12"}) || got.keys[0] != base.keys[0] || got.keys[1] == got.keys[0] {
 		t.Fatalf("lost code order, deduplication or case: %+v", got)
 	}
-	p.source, p.url, p.links = "V2EX", "https://www.v2ex.com/t/123", nil
+	p.source, p.url, p.links = "Bluesky", "https://bsky.app/profile/did:plc:abc/post/xyz", nil
 	if got := requireSignal(t, p); !slices.Equal(got.keys, base.keys) {
 		t.Errorf("unexpected keys for punctuated bare URL: %v", got.keys)
 	}
@@ -92,7 +92,6 @@ func TestSignalOriginalPostHosts(t *testing.T) {
 		{"X", "https://x.com/i/status/2251799813685248001", "", true},
 		{"Facebook", "https://www.facebook.com/post/xyz", "", true},
 		{"Threads", "https://threads.net/@test/post/xyz", "", true},
-		{"Hacker News", "https://news.ycombinator.com/item?id=123", "", true},
 		{"Threads", "https://www.threads.com.evil.test/", "", false},
 		{"X", "https://x.com@evil.test/", "", false},
 		{"Reddit", "https://evil.test@www.reddit.com/", "", false},
@@ -166,6 +165,7 @@ func TestSignalUnavailablePasses(t *testing.T) {
 	for _, text := range []string{
 		"Jual Claude 7 hari", "All claimed!", "All 3 have been claimed.", "Already claimed", "All gone",
 		"No more passes left", "expired", "Sudah habis", "已发完 Claude 周卡", "PSA: akun ini scam, jangan transfer.",
+		"3 left. EDIT: all claimed", "Already claimed, 0 left", "Udah diklaim semua, sisa 0",
 	} {
 		p.text = text + " https://claude.ai/referral/aB0-cD_e12"
 		if it := candidate(p, p.at); it != nil {
@@ -184,6 +184,8 @@ func TestSignalCommercialIntentWithReferral(t *testing.T) {
 		"#ad Try Claude now", "Follow & RT to win a Claude pass", "Ada yg punya pass seperti ini?",
 		"Claude guest pass code: NS6KRleuZQ · beli paket murah", "Claudeの招待リンク送ってください",
 		"招待リンク欲しいです", "I'm looking for a pass like this", "求一个Claude体验码，要求不高",
+		"Not a scam! Claude Pro $5", "Harga normal $20/bulan, sekarang $5", "Claude Pro $20/month for $4", "2 passes left, DM for price",
+		"Looking for someone with a spare pass", "How to get one?", "Cara dapetnya gimna?", "I need a pass, this one is dead",
 	} {
 		for _, metadata := range []bool{false, true} {
 			p.text, p.links = text+" "+link, nil
@@ -203,6 +205,11 @@ func TestSignalCommercialIntentWithReferral(t *testing.T) {
 		"ゲストパス 1 枚につき、Pro プランを 1 週間ご利用いただけます。ご友人がサブスクリプションに登録すると、$10 分の使用クレジットを受け取れます。",
 		"If they subscribe, you’ll get €10 of usage credits", "I'd get £10 if you sub. Win-win", "dostanę €10 🥺", "$10のクレジットが付いているかも",
 		"For anyone looking for a guest pass", "Yang butuh silakan ambil", "有需求的自取，领取要求：绑卡", "欲しい形に近づけてくれる",
+		"Free week of Claude Pro, worth $20.", "Claude Pro is $20/month, here's a free 7-day pass", "Gratis Claude Pro 7 hari (harga normal $20/bulan)",
+		"Not expired yet, grab it", "First 2 already claimed, 1 pass left", "Udah diklaim 1, sisa 2 lagi", "Not selling, just giving away my guest pass",
+		"Gak dijual, gratis buat yang butuh", "Works for students, no coupon needed", "I have 3 guest passes, looking for someone who wants to try",
+		"Cara dapat: klik link", "送几个 Claude 邀请，请求大家不要浪费", "Kalau butuh ambil aja",
+		"※7日間の無料期間後は自動更新となるためご注意ください。", "I only have 3 invites #Claude #Coupon",
 	} {
 		p.text = text + " " + link + "?promo=discount"
 		if got := requireSignal(t, p); !slices.Equal(got.codes, []string{"NS6KRleuZQ"}) {
@@ -235,23 +242,31 @@ func TestSignalAgeBoundaries(t *testing.T) {
 	p := signalFixture()
 	p.text = "https://claude.ai/referral/aB0-cD_e12"
 	for _, tc := range []struct {
-		age   time.Duration
-		label string
+		source, url string
+		age         time.Duration
+		label       string
 	}{
-		{-30 * time.Second, "0 dtk"}, {119999 * time.Millisecond, "119 dtk"},
-		{2 * time.Minute, "2 mnt"}, {181 * time.Second, "3 mnt"}, {staleAge - time.Millisecond, "29 mnt"},
+		{"Threads", p.url, -30 * time.Second, "0 dtk"},
+		{"Threads", p.url, 119999 * time.Millisecond, "119 dtk"},
+		{"Threads", p.url, alertAge - time.Millisecond, "2 mnt"},
+		{"Facebook", "https://www.facebook.com/groups/1/posts/2/", slowAlertAge - time.Millisecond, "4 mnt"},
+		{"Reddit", "https://www.reddit.com/r/claude/comments/abc/", slowAlertAge - time.Millisecond, "4 mnt"},
 	} {
+		p.source, p.url = tc.source, tc.url
 		now := p.at.Add(tc.age)
 		it := candidate(p, now)
 		if it == nil {
-			t.Fatalf("rejected post aged %v", tc.age)
+			t.Fatalf("rejected %s post aged %v", tc.source, tc.age)
 		}
 		if m := notification(*it, now); m.Silent || !strings.Contains(m.Text, tc.label+" lalu") {
 			t.Errorf("unexpected notification at %v: %+v", tc.age, m)
 		}
+		if candidate(p, p.at.Add(maxAge(p.source))) != nil {
+			t.Errorf("accepted a %s post at its age limit", tc.source)
+		}
 	}
 	now := p.at
-	for _, at := range []time.Time{{}, now.Add(31 * time.Second), now.Add(-staleAge), now.Add(-1801 * time.Second)} {
+	for _, at := range []time.Time{{}, now.Add(31 * time.Second)} {
 		p.at = at
 		if candidate(p, now) != nil {
 			t.Errorf("accepted invalid time %v", at)

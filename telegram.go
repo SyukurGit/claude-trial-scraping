@@ -31,7 +31,7 @@ type telegram struct {
 	logOnly        bool
 	board          *statusBoard // Set by watch; nil in check and pair mode.
 	perf           *performance
-	review         oddReview
+	review         review
 }
 
 type telegramChat struct {

@@ -209,7 +209,7 @@ func TestTelegramDeliveryRequiresPrivateAck(t *testing.T) {
 		now := time.Now().UTC()
 		tg := &telegram{endpoint: "https://api.telegram.org/bot42:test/", chat: 23, path: filepath.Join(t.TempDir(), "42.json"),
 			seen: map[string]int64{"old": now.Add(-time.Hour).UnixMilli(), "new": now.Add(-24 * time.Hour).UnixMilli()}}
-		it := item{source: "X", url: "https://x.com/test/status/123", at: now.Add(-3 * time.Minute), keys: []string{"old", "new"}, codes: []string{"aaaaaaaaaA", "bbbbbbbbbQ"}}
+		it := item{source: "X", url: "https://x.com/test/status/123", at: now.Add(-time.Minute), keys: []string{"old", "new"}, codes: []string{"aaaaaaaaaA", "bbbbbbbbbQ"}}
 		calls := 0
 		useTestTransport(t, func(req *http.Request) (int, string) {
 			if _, seen := tg.seen["new"]; seen {
@@ -254,14 +254,14 @@ func TestTelegramStaleRetryAndPermanentError(t *testing.T) {
 			return code, `{"ok":false}`
 		})
 		start := time.Now().UTC()
-		it := item{source: "X", url: "https://x.com/test/status/123", at: start.Add(-staleAge + 2*time.Second), keys: []string{"offer"}, codes: []string{"NS6KRleuZQ"}}
+		it := item{source: "X", url: "https://x.com/test/status/123", at: start.Add(-alertAge + 2*time.Second), keys: []string{"offer"}, codes: []string{"NS6KRleuZQ"}}
 		if err := drainAlert(t, tg, it); err != nil || time.Since(start) != 2*time.Second || calls != 2 || len(tg.seen) != 0 {
 			t.Fatalf("stale delivery: %d attempts, %v", calls, err)
 		}
-		// A blocked bot keeps the radar running: retry rarely until the alert expires.
+		// A blocked bot keeps the radar running: retry slowly until the alert expires.
 		code, start = 403, time.Now().UTC()
 		it.at = start
-		if err := drainAlert(t, tg, it); err != nil || calls != 5 || time.Since(start) != staleAge || len(tg.seen) != 0 {
+		if err := drainAlert(t, tg, it); err != nil || calls != 5 || time.Since(start) != alertAge || len(tg.seen) != 0 {
 			t.Fatalf("blocked bot: %d attempts in %s, %v", calls, time.Since(start), err)
 		}
 		code = 401

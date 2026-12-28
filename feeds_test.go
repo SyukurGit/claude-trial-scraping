@@ -35,19 +35,19 @@ func TestForumEntries(t *testing.T) {
 	}
 }
 
-func TestThreadsGoogleAlert(t *testing.T) {
+func TestGoogleAlertEntry(t *testing.T) {
 	const endpoint = "https://www.google.com/alerts/feeds/123/456"
-	const original = "https://www.threads.com/@some.one/post/Ab_cd-12"
+	const original = "https://www.facebook.com/groups/community/posts/123/"
 	const at = "2026-10-01T10:00:00Z"
-	t.Setenv("RADAR_THREADS_RSS", endpoint)
+	t.Setenv("RADAR_FB_RSS", endpoint)
 	t.Setenv("RADAR_FEEDS", "")
 	feeds, err := feedSources()
 	if err != nil {
 		t.Fatal(err)
 	}
-	i := slices.IndexFunc(feeds, func(s source) bool { return s.name == "Threads"+alertSuffix })
+	i := slices.IndexFunc(feeds, func(s source) bool { return s.name == "Facebook"+alertSuffix })
 	if i < 0 {
-		t.Fatal("missing Threads source")
+		t.Fatal("missing Facebook source")
 	}
 	useTestTransport(t, func(req *http.Request) (int, string) {
 		if req.URL.String() != endpoint {
@@ -56,7 +56,7 @@ func TestThreadsGoogleAlert(t *testing.T) {
 		return 200, `<feed xmlns="http://www.w3.org/2005/Atom"><entry>
 			<title type="html">Sharing a &lt;b&gt;Claude&lt;/b&gt; guest pass</title>
 			<link rel="self" href="` + endpoint + `"/>
-			<link rel="alternate" href="https://www.google.com/url?rct=j&amp;url=` + url.QueryEscape(original+"/free-week?utm_source=search") + `&amp;ct=ga"/>
+			<link rel="alternate" href="https://www.google.com/url?rct=j&amp;url=` + url.QueryEscape(original+"?ref=share") + `&amp;ct=ga"/>
 			<published>` + at + `</published><updated>2026-10-01T11:00:00Z</updated>
 			<content type="html">claude.ai/&lt;b&gt;referral&lt;/b&gt;/NS6KRleuZQ</content>
 		</entry></feed>`
@@ -65,18 +65,16 @@ func TestThreadsGoogleAlert(t *testing.T) {
 	if err := feeds[i].run(t.Context(), func(p post) { posts = append(posts, p) }); err != nil || len(posts) != 1 {
 		t.Fatalf("posts = %+v, error = %v", posts, err)
 	}
-	now := parseTime(at).Add(time.Minute)
-	it := candidate(posts[0], now)
+	it := candidate(posts[0], parseTime(at).Add(time.Minute))
 	if it == nil || it.url != original || !slices.Equal(it.codes, []string{"NS6KRleuZQ"}) {
-		t.Fatalf("lost referral or sent a Google redirect: %+v", it)
+		t.Fatalf("lost referral or kept a Google redirect: %+v", it)
 	}
-	it.route = feeds[i].name
-	msg := notification(*it, now)
-	if !strings.Contains(msg.Text, "Google Alerts") || !strings.Contains(msg.Text, "60 dtk") || msg.Reply.Rows[1][0].URL != original {
-		t.Fatalf("wrong time source or destination: %+v", msg)
+	if candidate(posts[0], parseTime(at).Add(time.Hour)) != nil {
+		t.Fatal("an updated entry looked new")
 	}
-	if candidate(posts[0], now.Add(staleAge)) != nil {
-		t.Fatal("an updated entry revived an old alert")
+	t.Setenv("RADAR_FB_LINKS_RSS", endpoint)
+	if _, err := feedSources(); err == nil {
+		t.Fatal("same private feed accepted under two routes")
 	}
 }
 
@@ -95,61 +93,6 @@ func TestThreadsAlertDestinations(t *testing.T) {
 		if got := alertPermalink("Threads", raw); got != "" {
 			t.Errorf("%s became a post button: %s", raw, got)
 		}
-	}
-}
-
-func TestSocialGoogleAlertsIndependentOfWeir(t *testing.T) {
-	t.Setenv("RADAR_FEEDS", "")
-	t.Setenv("RADAR_THREADS_RSS", "")
-	const prefix = "https://www.google.com/alerts/feeds/123/"
-	cases := []struct{ key, id, name, target, want string }{
-		{"RADAR_FB_RSS", "1", "Facebook", "https://www.facebook.com/groups/community/posts/123/?ref=share", "https://www.facebook.com/groups/community/posts/123/"},
-		{"RADAR_X_RSS", "2", "X", "https://x.com/user/status/123?s=20", "https://x.com/i/status/123"},
-		{"RADAR_REDDIT_RSS", "3", "Reddit", "https://www.reddit.com/r/claude/comments/abc/guest_pass/?utm_source=test", "https://www.reddit.com/r/claude/comments/abc/guest_pass/"},
-	}
-	for _, tc := range cases {
-		t.Setenv(tc.key, prefix+tc.id)
-	}
-	feeds, err := feedSources()
-	if err != nil {
-		t.Fatal(err)
-	}
-	useTestTransport(t, func(req *http.Request) (int, string) {
-		for _, tc := range cases {
-			if req.URL.String() == prefix+tc.id {
-				return 200, `<feed xmlns="http://www.w3.org/2005/Atom"><entry>
-					<title type="html">https://&lt;b&gt;claude.ai/referral&lt;/b&gt;/NS6KRleuZQ</title>
-					<link href="https://www.google.com/url?rct=j&amp;url=` + url.QueryEscape(tc.target) + `&amp;ct=ga"/>
-					<published>2026-10-01T10:00:00Z</published></entry></feed>`
-			}
-		}
-		t.Fatal("unexpected request outside the configured Google feeds")
-		return 500, ""
-	})
-	seen := make(map[string]int64)
-	now := parseTime("2026-10-01T10:04:00Z")
-	for _, tc := range cases {
-		i := slices.IndexFunc(feeds, func(s source) bool { return s.name == tc.name+alertSuffix })
-		if i < 0 {
-			t.Fatalf("missing %s fallback", tc.name)
-		}
-		var it *item
-		err := feeds[i].run(t.Context(), func(p post) { it = candidate(p, now) })
-		if err != nil || it.url != tc.want || it.source != tc.name || !slices.Equal(it.codes, []string{"NS6KRleuZQ"}) {
-			t.Fatalf("%s: lost referral or wrong post: %+v, %v", tc.name, it, err)
-		}
-		it.route = feeds[i].name
-		if msg := notification(*it, now); !strings.Contains(msg.Text, "Google Alerts") || msg.Silent {
-			t.Fatalf("misleading alert: %+v", msg)
-		}
-		if len(seen) != 0 && unseen(*it, seen) != nil {
-			t.Fatal("same code delivered again from another platform")
-		}
-		seen[it.keys[0]] = now.UnixMilli()
-	}
-	t.Setenv("RADAR_X_RSS", prefix+"1")
-	if _, err := feedSources(); err == nil {
-		t.Fatal("same private feed accepted under two platforms")
 	}
 }
 
@@ -175,34 +118,24 @@ func TestSocialGoogleAlertDestinations(t *testing.T) {
 
 func TestSocialMetaSeparateFeeds(t *testing.T) {
 	const prefix = "https://www.google.com/alerts/feeds/12/"
-	for _, key := range []string{"RADAR_FB_RSS", "RADAR_THREADS_RSS", "RADAR_FEEDS", "RADAR_X_RSS", "RADAR_REDDIT_RSS", "RADAR_DISCOVERY_RSS"} {
-		t.Setenv(key, "")
-	}
+	t.Setenv("RADAR_FEEDS", "")
+	t.Setenv("RADAR_DISCOVERY_RSS", "")
 	const target = "https://m.facebook.com/groups/1745892855948687/?multi_permalinks=123&ref=share"
 	const expected = "https://www.facebook.com/groups/1745892855948687/posts/123/"
-	for i, key := range []string{"RADAR_FB_GROUPS_RSS", "RADAR_FB_LINKS_RSS", "RADAR_FB_FOCUS_RSS", "RADAR_THREADS_LINKS_RSS"} {
+	for i, key := range []string{"RADAR_FB_RSS", "RADAR_FB_LINKS_RSS"} {
 		t.Setenv(key, fmt.Sprint(prefix, i+10))
 	}
 	feeds, err := feedSources()
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || len(feeds) != 2 {
+		t.Fatalf("want only the two configured feeds: %d, %v", len(feeds), err)
 	}
-	useTestTransport(t, func(req *http.Request) (int, string) {
-		postURL := target
-		if req.URL.String() >= prefix+"13" {
-			postURL = "https://threads.com/@user/post/xyz"
-		}
-		return 200, `<feed><entry><title>Claude Pro. I may get $10 in usage credit. claude.ai/referral/NS6KRleuZQ</title><link href="https://www.google.com/url?url=` + url.QueryEscape(postURL) + `"/><published>2026-10-01T10:00:00Z</published></entry></feed>`
+	useTestTransport(t, func(*http.Request) (int, string) {
+		return 200, `<feed><entry><title>Claude Pro. I may get $10 in usage credit. claude.ai/referral/NS6KRleuZQ</title><link href="https://www.google.com/url?url=` + url.QueryEscape(target) + `"/><published>2026-10-01T10:00:00Z</published></entry></feed>`
 	})
-	board := newStatusBoard(feeds)
 	seen := map[string]bool{}
 	for _, feed := range feeds {
-		if !strings.HasSuffix(feed.name, alertSuffix) || !(strings.HasPrefix(feed.name, "Facebook ") || strings.HasPrefix(feed.name, "Threads ")) {
-			continue
-		}
 		err := feed.run(t.Context(), func(p post) {
-			it := candidate(p, p.at)
-			if it == nil || len(it.codes) != 1 || p.source == "Facebook" && p.url != expected || !strings.HasPrefix(feed.name, p.source+" ") {
+			if it := candidate(p, p.at); it == nil || len(it.codes) != 1 || p.source != "Facebook" || p.url != expected {
 				t.Fatalf("wrong platform, link or code: %s %+v", feed.name, p)
 			}
 			seen[feed.name] = true
@@ -211,11 +144,11 @@ func TestSocialMetaSeparateFeeds(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(seen) != 4 || alertPermalink("Facebook", strings.Replace(target, "123", "123,456", 1)) != "" {
+	if len(seen) != 2 || alertPermalink("Facebook", strings.Replace(target, "123", "123,456", 1)) != "" {
 		t.Fatalf("merged feeds or accepted ambiguous group post: %v", seen)
 	}
-	tg := &telegram{board: board}
-	if panel := tg.mediaText(feeds, "Google Alerts"); !strings.Contains(panel, "Facebook grup"+alertSuffix) || !strings.Contains(panel, "Threads link"+alertSuffix) {
+	tg := &telegram{board: newStatusBoard(feeds)}
+	if panel := tg.mediaText(feeds, "Google Alerts"); !strings.Contains(panel, "Facebook"+alertSuffix) || !strings.Contains(panel, "Facebook link grup"+alertSuffix) {
 		t.Fatal(panel)
 	}
 }

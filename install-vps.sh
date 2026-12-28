@@ -49,19 +49,13 @@ RADAR_TG_CHAT_ID=
 RADAR_JETSTREAM_MIB_DAY=2048
 # Feed RSS/Atom tambahan: URL HTTPS dipisah spasi, dalam tanda kutip.
 RADAR_FEEDS=
-# Google Alerts: hanya satu URL RSS pribadi per baris. Entri biasanya telat 30 menit atau lebih.
-RADAR_THREADS_RSS=
-RADAR_THREADS_LINKS_RSS=
+# Google Alerts: hanya satu URL RSS pribadi per baris. Tidak pernah menjadi alert, hanya mengisi /komunitas.
 RADAR_FB_RSS=
-RADAR_FB_GROUPS_RSS=
 RADAR_FB_LINKS_RSS=
-RADAR_FB_FOCUS_RSS=
-RADAR_X_RSS=
-RADAR_REDDIT_RSS=
 # Google Alerts lintas situs untuk tautan referral.
 RADAR_DISCOVERY_RSS=
 # Pratinjau kanal Telegram publik, bukan chat pribadi. Kosong = nonaktif.
-RADAR_TG_CHANNELS="linuxdo_tg nodeseekc xanllu nodeloc_news"
+RADAR_TG_CHANNELS="linuxdo_tg xanllu"
 # Opsional: URL ping healthchecks.io supaya lo dikabari kalau radar atau VPS mati.
 RADAR_PING_URL=
 # Opsional: halaman status read-only (tanpa token, URL, atau isi post) untuk tunnel lokal, contoh 127.0.0.1:8091.

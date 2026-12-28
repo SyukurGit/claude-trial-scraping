@@ -21,8 +21,8 @@ var feedbackButtons = []button{
 var menuKeyboard = &markup{Rows: [][]button{
 	{{Text: "📊 Status", Data: "status"}, {Text: "📡 Sumber", Data: "sumber"}},
 	{{Text: "📈 Performa", Data: "performa"}, {Text: "🏘 Komunitas", Data: "komunitas"}},
-	{{Text: "🔎 Kode janggal", Data: "janggal"}, {Text: "🔔 Tes notifikasi", Data: "tesnotif"}},
-	{{Text: "ℹ️ Cara kerja", Data: "cara"}},
+	{{Text: "🔎 Kode janggal", Data: "janggal"}, {Text: "🚫 Disaring", Data: "ditolak"}},
+	{{Text: "🔔 Tes notifikasi", Data: "tesnotif"}, {Text: "ℹ️ Cara kerja", Data: "cara"}},
 	manualSearch,
 }}
 
@@ -41,7 +41,8 @@ var botCommands = []struct {
 	{"sumber", "Media yang dipantau, jadwal dan batasannya"},
 	{"performa", "Kode unik, jeda dan penilaian 7 hari terakhir"},
 	{"komunitas", "Grup dan akun yang paling sering memuat link"},
-	{"janggal", "Kode berformat tidak lazim, 30 menit terakhir"},
+	{"janggal", "Kode berformat tidak lazim, 24 jam terakhir"},
+	{"ditolak", "Postingan berkode yang disaring, 20 terakhir"},
 	{"tesnotif", "Kirim notifikasi tes 8 detik lagi"},
 	{"cara", "Apa yang dikirim dan apa yang dilewati"},
 }
@@ -55,8 +56,8 @@ Dikirim: postingan yang memuat kode guest pass Claude.
 
 Dilewati:
 • tawaran tanpa link atau kode
-• orang yang meminta pass, jual-beli, promo, syarat follow, dan pass yang ditandai habis
-• postingan berumur 30 menit atau lebih, dan X lewat Weir di atas 1 menit
+• orang yang meminta pass, jual-beli, promo, syarat follow, dan pass yang ditandai habis. Cek hasil saringannya di /ditolak
+• postingan berumur 2,5 menit atau lebih. Khusus Facebook dan Reddit batasnya 5 menit
 • kode yang sudah dikirim dalam 24 jam terakhir
 • kode berformat tidak lazim, yang hanya muncul di /janggal
 
@@ -76,18 +77,16 @@ type mediaGuide struct{ name, about, route, enable string }
 // redirect old buttons to another platform.
 var sourceGuide = []mediaGuide{
 	{"X", `Yahoo JP: pos berbahasa Jepang yang menautkan claude.ai/referral, biasanya terbaca di bawah 20 detik.
-Weir: semua bahasa, maksimal 5 hasil per cek. Jadwalnya mengikuti sisa kredit gratis, dan pos di atas 1 menit dilewati. Di jam ramai kapasitas gratisnya habis dalam belasan detik tiap 15 menit, jadi radar mencari tepat saat kapasitas dibuka lagi.
+Weir: semua bahasa, maksimal 5 hasil per cek, tiap menit selama kredit gratis cukup. Di jam ramai kapasitas gratisnya sering penuh, jadi banyak pos di luar Jepang yang terlewat.
 Akun dengan lebih dari 3 pos referral dalam 24 jam disaring.`, weirName, "RADAR_WEIR_KEY (izin read:x)"},
 	{"Reddit", "Redlisten: semua pos dan komentar publik yang memuat claude.ai/referral. Pos masuk dalam hitungan detik, komentar sekitar 40 detik. Komentar di thread guest pass mingguan r/claude bisa telat 3–18 menit.", redlistenName, "RADAR_REDLISTEN_SECRET"},
 	{"Threads", "Pencarian threads.com tanpa login, bergiliran “claude guest pass”, “claude referral” dan “claude invite”. Tiap cek berisi 20–30 pos campuran teratas dan terbaru. Meta kadang membatasi akses, lalu radar mencoba lagi sendiri.", "Threads (web)", ""},
-	{"Facebook", "Chrome di box Simular yang login Facebook membuka grup pilihan dan membaca pos berumur di bawah 30 menit. Komentar dan teks di gambar tidak dibaca. Halaman login atau checkpoint menghentikan jalur ini sampai akunnya dibereskan dan bot di-restart.", boxFacebookName, "RADAR_BOX_KEY dan RADAR_FB_BOX_GROUPS"},
+	{"Facebook", "Chrome di box Simular yang login Facebook membuka grup pilihan dan membaca pos berumur di bawah 5 menit, jadi pos di antara dua pemindaian bisa terlewat. Komentar dan teks di gambar tidak dibaca. Halaman login atau checkpoint menghentikan jalur ini sampai akunnya dibereskan dan bot di-restart.", boxFacebookName, "RADAR_BOX_KEY dan RADAR_FB_BOX_GROUPS"},
 	{"Telegram", "Pratinjau kanal publik di t.me/s: teks, link dan kartu forum. Grup privat dan komentar tidak dibaca.", "Telegram", "RADAR_TG_CHANNELS"},
 	{"Bluesky", "Live: semua pos baru lewat Jetstream sampai kuota harian habis.\nDomain dan teks: 100 pos terbaru yang menautkan claude.ai atau menyebut “claude”, tiap 30 detik saat live mati.", "Bluesky (live Zstd)", "RADAR_JETSTREAM_MIB_DAY di atas 0"},
 	{"Mastodon", "40 pos terbaru dengan tag #claude, #claudeai, #claudepro atau #claudecode yang terlihat di mastodon.social.", "", ""},
-	{"V2EX", "Topik terbaru, ditambah balasan di utas yang membahas guest pass.", "", ""},
-	{"Hacker News", "Pencarian Algolia di judul, isi dan komentar, ditambah balasan di utas yang membahas guest pass.", "", ""},
-	{"RSS/Atom", "Feed V2EX Claude dan topik terbaru NodeLoc. Feed lain bisa ditambah lewat RADAR_FEEDS.", "", ""},
-	{"Google Alerts", "Cuplikan postingan publik yang diindeks Google, biasanya telat 30 menit atau lebih sehingga jarang menjadi alert. Gunanya menemukan komunitas baru di /komunitas.", "Google Alerts", "RADAR_*_RSS"},
+	{"RSS/Atom", "Feed forum pilihan sendiri.", "RSS/Atom", "RADAR_FEEDS"},
+	{"Google Alerts", "Cuplikan postingan publik yang diindeks Google. Umur aslinya tidak diketahui, jadi tidak pernah menjadi alert. Gunanya menemukan komunitas baru di /komunitas.", "Google Alerts", "RADAR_FB_RSS, RADAR_FB_LINKS_RSS atau RADAR_DISCOVERY_RSS"},
 }
 
 // Google Alerts routes carry a platform name too, but share one guide entry.
@@ -210,6 +209,8 @@ func (t *telegram) handle(ctx context.Context, u *telegramUpdate, feeds []source
 		text = t.perf.communities()
 	case "janggal":
 		text = t.review.text(time.Now())
+	case "ditolak":
+		text = t.review.droppedText()
 	case "cara":
 		text, keyboard = howItWorks, &markup{Rows: [][]button{{backButton}}}
 	default:
@@ -312,6 +313,9 @@ func (t *telegram) statusText(ctx context.Context, feeds []source) string {
 		switch s.State {
 		case "ok":
 			online++
+			if s.quiet {
+				fmt.Fprintf(&trouble, "\n⚠️ %s: sepi lebih dari 24 jam, postingan terakhir %s", v.names[i], ago(s.Newest))
+			}
 		case "menyambung":
 			connecting++
 		default:

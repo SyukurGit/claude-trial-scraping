@@ -7,6 +7,8 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -26,14 +28,20 @@ func monitor(ctx context.Context, feed source, tg *telegram, queue chan<- item) 
 		backoff = time.Second
 		tg.board.set(feed.name, "ok", checkInfo{elapsed: elapsed})
 	}
+	// Google reports when it indexed a post, not when it was written, so these
+	// routes cannot prove a post is fresh. They only feed /komunitas.
+	indexed := strings.HasSuffix(feed.name, alertSuffix)
 	emit := func(p post) {
 		if feed.interval == 0 && !connected {
 			ready()
 		}
 		now := time.Now()
 		it, reason := classify(p, now)
-		if it != nil && feed.name == weirName && now.Sub(p.at) > weirXAge {
+		if indexed {
 			it, reason = nil, "usia"
+		}
+		if reason == "iklan" || reason == "habis" || reason == "minta" {
+			tg.review.drop(p, reason)
 		}
 		hash := postHash(p.url)
 		tg.perf.observe(feed.name, hash, reason)
@@ -120,6 +128,8 @@ func (t *telegram) watchCoverage(ctx context.Context, feeds []source) {
 	var warned, notified bool
 	var ticks int
 	var evaluated bool
+	var told []string // Quiet routes already reported.
+	var toldOdd bool
 	for wait(ctx, time.Minute) {
 		ticks++
 		if ticks%5 == 0 {
@@ -146,6 +156,18 @@ func (t *telegram) watchCoverage(ctx context.Context, feeds []source) {
 				t.status(ctx, "Claude Radar: pemantauan berjalan lagi. Detail tiap jalur di /status.")
 			}
 			warned = false
+		}
+		quiet := t.board.quietRoutes()
+		for _, name := range quiet {
+			if !slices.Contains(told, name) && t.status(ctx, fmt.Sprintf("Claude Radar: %s tidak menemukan postingan baru selama 24 jam. Kemungkinan penyedianya bermasalah. Cek /status.", name)) {
+				told = append(told, name)
+			}
+		}
+		told = slices.DeleteFunc(told, func(name string) bool { return !slices.Contains(quiet, name) })
+		if !t.review.surge(time.Now()) {
+			toldOdd = false
+		} else if !toldOdd {
+			toldOdd = t.status(ctx, fmt.Sprintf("Claude Radar: %d postingan atau lebih dalam 24 jam memuat kode berformat tidak lazim. Kalau format kode Claude berubah, alert akan terlewat. Cek /janggal.", oddPosts))
 		}
 	}
 }

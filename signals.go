@@ -12,16 +12,14 @@ import (
 )
 
 var postHosts = map[string][]string{
-	"Bluesky":     {"bsky.app"},
-	"Mastodon":    {"mastodon.social"},
-	"V2EX":        {"www.v2ex.com"},
-	"X":           {"x.com"},
-	"Threads":     {"www.threads.com", "threads.com", "www.threads.net", "threads.net"},
-	"Facebook":    {"www.facebook.com", "facebook.com"},
-	"Reddit":      {"www.reddit.com"},
-	"Hacker News": {"news.ycombinator.com"},
-	"Telegram":    {"t.me"},
-	"Komunitas":   {"linux.do", "www.nodeloc.com", "www.nodeseek.com", "www.v2ex.com", "onehack.st"},
+	"Bluesky":   {"bsky.app"},
+	"Mastodon":  {"mastodon.social"},
+	"X":         {"x.com"},
+	"Threads":   {"www.threads.com", "threads.com", "www.threads.net", "threads.net"},
+	"Facebook":  {"www.facebook.com", "facebook.com"},
+	"Reddit":    {"www.reddit.com"},
+	"Telegram":  {"t.me"},
+	"Komunitas": {"linux.do", "www.nodeloc.com", "www.nodeseek.com", "www.v2ex.com", "onehack.st"},
 }
 
 // Never request a destination from an untrusted post. Normalize only the
@@ -53,17 +51,27 @@ var (
 		`)\b|#ad\b|[$€£₹]\s*[1-9]\d*|限时优惠|折扣|代充|低价|出租|求购|싸게 판매|판매합니다|ขาย|bán (?:tài khoản|pass)|satılık|jualin`)
 	// Only exempt the disclosure itself. A second price or sales pitch still blocks the post.
 	// The reward is 10 in the sharer's currency, so a bare $10, €10 or £10 is one in any language.
-	disclosure  = regexp.MustCompile(`(?i)\b(?:(?:gets?|got|receives?|earns?) (?:an? )?[$€£₹]\s?[0-9]+(?:[.,][0-9]{2})?|(?:auto[- ]?renews?|automatically renews?) (?:at |for )?[$€£₹][0-9]+(?:\.[0-9]{2})?(?:/month| per month|/mo)\b)|[$€£₹]\s?10(?:[.,]?(?:$|[^0-9.,]))|[$€£₹][0-9]+\s*(?:分?の)?(?:使用|利用|Duet ?)?クレジット`)
+	// Claude's own price, named to show what a pass is worth, is no pitch either, nor is a hashtag.
+	disclosure = regexp.MustCompile(`(?i)\b(?:(?:gets?|got|receives?|earns?) (?:an? )?[$€£₹]\s?[0-9]+(?:[.,][0-9]{2})?|(?:auto[- ]?renews?|automatically renews?) (?:at |for )?[$€£₹][0-9]+(?:\.[0-9]{2})?(?:/month| per month|/mo)\b)|[$€£₹]\s?10(?:[.,]?(?:$|[^0-9.,]))|[$€£₹][0-9]+\s*(?:分?の)?(?:使用|利用|Duet ?)?クレジット` +
+		`|\b(?:worth|valued at|normally|usually|regularly|senilai|biasanya|harga (?:normal|asli)(?:nya)?):? (?:around |about |sekitar )?(?:[$€£₹]|rp\.?)\s?[0-9][0-9.,]*(?:k|rb|ribu)?` +
+		`|[$€£]\s?(?:17|18|20|100|200)(?:[.,]00)?\s?(?:/ ?(?:month|mo|bulan|bln)|(?:per|a) month|per bulan|sebulan)\b|#coupons?\b`)
+	// "Not selling" and "belum habis" say the opposite of the words they contain.
+	denied = regexp.MustCompile(`(?i)\b(?:not|never|no|isn['’]t|aren['’]t|hasn['’]t|haven['’]t|belum|bukan|gak|ga|nggak|enggak|tidak|tanpa)(?: (?:been|yet|for|an?|pernah|perlu|usah|harus))? ` +
+		`(?:expired|gone|claimed|used|taken|redeemed|sold out|sale|selling|scam|affiliate|coupons?|discounts?|promo|(?:di)?jual(?:an)?|beli|habis|diklaim|terpakai|penipuan)\b`)
+	// A count of what is left outweighs "already claimed": the link still works.
+	remaining   = regexp.MustCompile(`(?i)\b[1-9]\d? (?:more |guest )?(?:pass(?:es)? |spots? |slots? |invites? |links? )?(?:still )?(?:left|remaining|available)\b|\b(?:sisa|tinggal|masih ada) [1-9]\d?\b|剩(?:下|余)?\s?[1-9]|残り\s?[1-9]|あと\s?[1-9]`)
+	partlyUsed  = regexp.MustCompile(`(?i)\b(?:already (?:gone|claimed|used|taken|redeemed)|(?:sudah|udah) (?:habis|diklaim|terpakai))\b`)
 	passRequest = regexp.MustCompile(`(?i)\b(?:` +
-		`looking for|(?:can|could) (?:i (?:get|have|borrow)|(?:you|anyone|someone) (?:give|send|share|dm|spare))|does anyone have|anyone (?:have|got|willing to)|i (?:want (?:a|an|one)|need)|please share|` +
-		`share dong|minta|nyari|cari|butuh|siapa (?:(?:yang|yg) )?punya|ada (?:(?:yang|yg) )?(?:punya|mau bagi)|how to get|cara (?:dapat|dapet)` +
+		`looking for|(?:can|could) (?:i (?:get|have|borrow)|(?:you|anyone|someone) (?:give|send|share|dm|spare))|does anyone have|anyone (?:have|got|willing to)|i (?:want|need) (?:an?|one|some|this|it|claude)|please share|` +
+		`share dong|minta|nyari|cari|butuh|siapa (?:(?:yang|yg) )?punya|ada (?:(?:yang|yg) )?(?:punya|mau bagi)` +
 		`|busco|alguien tiene|preciso de|procuro|je cherche|quelqu.un a|anyone spare` +
 		`|dicari|tolong kirim|xin (?:một |1 )?(?:pass|link)|preciso de um|me regalan|arayan` +
-		`)\b|求|谁有|哪位.*有|ください|(?:パス|リンク|コード|招待|枠)\s?(?:が|を)?\s?(?:欲しい|ほしい)|ищу|у кого есть|있으신|부탁|ขอหน่อย|ใครมี|cho mình xin|arıyorum`)
+		`)\b|\b(?:how to get|cara (?:dapat|dapet))[^.!?\n]*\?|求|谁有|哪位.*有|ください|(?:パス|リンク|コード|招待|枠)\s?(?:が|を)?\s?(?:欲しい|ほしい)|ищу|у кого есть|있으신|부탁|ขอหน่อย|ใครมี|cho mình xin|arıyorum`)
 	claudeName = regexp.MustCompile(`(?i)\bclaude(?:ai|code|pro)?\b`)
-	// Offers can read like requests: お使いください, 欲しい人, anyone looking for, yang butuh, 有需求的自取.
-	politeOffer = regexp.MustCompile(`(?:お?使い|ご?利用|ご?活用|お?試し|お?受け?取り|ご?登録|(?:使っ|触っ|試し|利用し|活用し|登録し|受け?取っ|思っ)(?:て(?:おいて)?|といて)|てみて)\s?(?:ください|下さい)|欲しい(?:人|方)` +
-		`|(?i:\b(?:anyone|anybody|those|people|whoever|you(?:['’]re| are)?)(?: who(?:['’]s| is| are)?)? looking for\b|\b(?:yang|yg|siapa(?: aja)?) (?:lagi |masih )?(?:butuh|cari|nyari|minta)\b)|需求|要求|追求|有需要`)
+	// Offers can read like requests: お使いください, ご注意ください, 欲しい人, anyone looking for, yang butuh, 有需求的自取.
+	politeOffer = regexp.MustCompile(`(?:お?使い|ご?利用|ご?活用|お?試し|お?受け?取り|ご?登録|注意|確認|了承|ご覧|(?:使っ|触っ|試し|利用し|活用し|登録し|受け?取っ|思っ)(?:て(?:おいて)?|といて)|てみて)\s?(?:ください|下さい)|欲しい(?:人|方)` +
+		`|(?i:\b(?:anyone|anybody|those|people|whoever|you(?:['’]re| are)?)(?: who(?:['’]s| is| are)?)? looking for\b|\blooking for (?:someone|somebody|anyone|people) (?:who (?:wants?|needs?|can use)|to (?:try|use|take))\b` +
+		`|\b(?:yang|yg|siapa(?: aja)?|kalau|kalo|klo|jika|siapa tau|siapa tahu) (?:ada (?:yang |yg )?)?(?:lagi |masih )?(?:butuh|cari|nyari|minta)\b)|需求|要求|追求|请求|有需要`)
 )
 
 // Most stream posts have no relevant text or metadata. Skip URL parsing and
@@ -168,7 +176,7 @@ func candidate(p post, now time.Time) *item {
 }
 
 func classify(p post, now time.Time) (*item, string) {
-	if age := now.Sub(p.at); p.at.IsZero() || age < -30*time.Second || age >= staleAge {
+	if age := now.Sub(p.at); p.at.IsZero() || age < -30*time.Second || age >= maxAge(p.source) {
 		return nil, "usia"
 	}
 	originalText := p.text
@@ -181,7 +189,7 @@ func classify(p post, now time.Time) (*item, string) {
 	}
 	text := p.text
 	// Only Markdown renders ~~ as a strike; elsewhere it is decoration.
-	if (p.source == "Reddit" || p.source == "V2EX") && strings.Contains(text, "~~") {
+	if p.source == "Reddit" && strings.Contains(text, "~~") {
 		text = struck.ReplaceAllString(text, " ")
 	}
 	var codes []string
@@ -242,16 +250,17 @@ func classify(p post, now time.Time) (*item, string) {
 	if len(codes) == 0 {
 		return nil, "pola"
 	}
+	text = denied.ReplaceAllString(text, " ")
+	if remaining.MatchString(text) {
+		text = partlyUsed.ReplaceAllString(text, " ")
+	}
 	if unavailable.MatchString(text) {
 		return nil, "habis"
 	}
 	if passRequest.MatchString(text) && passRequest.MatchString(politeOffer.ReplaceAllString(text, " ")) {
 		return nil, "minta"
 	}
-	if strings.ContainsAny(text, "$€£₹") {
-		text = disclosure.ReplaceAllString(text, " ")
-	}
-	if promotional.MatchString(text) {
+	if promotional.MatchString(disclosure.ReplaceAllString(text, " ")) {
 		return nil, "iklan"
 	}
 	u := safeURL(p.url)

@@ -18,13 +18,14 @@ import (
 // takes it down, as does an alert waiting for a Telegram retry.
 const unhealthyAfter = 30 * time.Minute
 
+// About twice the longest silence of the first week: 9 hours on Reddit, 11 on X.
+const quietAfter = 24 * time.Hour
+
 // Names safe to publish as-is. Others may embed a Facebook page ID or a private
 // RSS host, so the status page shows only their kind and position.
 var publicSources = map[string]bool{
 	"Bluesky (live Zstd)": true, "Bluesky (domain)": true, "Bluesky (teks)": true,
-	"Mastodon": true, "V2EX": true, "V2EX (komentar)": true,
-	"Hacker News": true, "Hacker News (komentar)": true,
-	weirName: true, "X (Yahoo JP)": true, redlistenName: true,
+	"Mastodon": true, weirName: true, yahooName: true, redlistenName: true,
 	"Threads (web)": true, boxFacebookName: true,
 }
 
@@ -74,6 +75,7 @@ type sourceStatus struct {
 	recent    scanTotals
 	lastPost  time.Time
 	check     checkInfo
+	quiet     bool // Set only in a boardView.
 }
 
 // statusBoard backs the opt-in RADAR_STATUS_ADDR page and the Telegram menu.
@@ -235,17 +237,43 @@ func (b *statusBoard) reach() (online, outage bool) {
 	return false, outage
 }
 
+// quiet reports that Reddit or X has shown no new post for quietAfter. Both
+// stay "ok" when their provider stops finding posts: Redlisten pushes matches,
+// and an empty Yahoo result is valid. The caller holds b.mu.
+func (b *statusBoard) quiet(name string) bool {
+	if name != redlistenName && name != yahooName {
+		return false
+	}
+	last := b.started
+	if s := b.sources[name]; s.Newest.After(last) {
+		last = s.Newest
+	}
+	return time.Since(last) >= quietAfter
+}
+
+func (b *statusBoard) quietRoutes() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var names []string
+	for _, name := range b.order {
+		if b.quiet(name) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 // health is "down" while an alert waits for a Telegram retry or every route
 // has failed for unhealthyAfter; only then do /healthz and the heartbeat fail.
-// One route failing that long, stopped or out of quota makes it "degraded".
+// One route failing that long, stopped, quiet or out of quota makes it "degraded".
 func (b *statusBoard) health() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if _, outage := b.reach(); outage || b.retrying > 0 {
 		return "down"
 	}
-	for _, s := range b.sources {
-		if s.State == "berhenti" || s.State == "jeda kuota" || s.State == "gagal" && time.Since(s.Since) >= unhealthyAfter {
+	for name, s := range b.sources {
+		if s.State == "berhenti" || s.State == "jeda kuota" || s.State == "gagal" && time.Since(s.Since) >= unhealthyAfter || b.quiet(name) {
 			return "degraded"
 		}
 	}
@@ -274,6 +302,7 @@ func (b *statusBoard) view() boardView {
 		s := *b.sources[name]
 		s.Fresh = s.recent.distinctPosts()
 		s.recent = scanTotals{}
+		s.quiet = b.quiet(name)
 		if name == "Bluesky (live Zstd)" && s.lastPost.After(s.LastOK) {
 			s.LastOK = s.lastPost.UTC().Truncate(time.Second)
 		}

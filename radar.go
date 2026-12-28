@@ -13,9 +13,21 @@ import (
 )
 
 const (
-	staleAge       = 30 * time.Minute
+	staleAge       = 30 * time.Minute // How long /sumber counts a post as new.
 	maxSafeInteger = 1<<53 - 1
+
+	// Passes are claimed within minutes, so an older post is not worth an
+	// alert. Facebook and Reddit reach the radar later and get more time.
+	alertAge     = 150 * time.Second
+	slowAlertAge = 5 * time.Minute
 )
+
+func maxAge(platform string) time.Duration {
+	if platform == "Facebook" || platform == "Reddit" {
+		return slowAlertAge
+	}
+	return alertAge
+}
 
 var (
 	socialDigits = regexp.MustCompile(`^[0-9]+$`)
