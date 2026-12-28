@@ -251,13 +251,13 @@ func TestTelegramStaleRetryAndPermanentError(t *testing.T) {
 		// A blocked bot keeps the radar running: retry slowly until the alert expires.
 		code, start = 403, time.Now().UTC()
 		it.at = start
-		if err := drainAlert(t, tg, it); err != nil || calls != 5 || time.Since(start) != alertAge || len(tg.seen) != 0 {
+		if err := drainAlert(t, tg, it); err != nil || calls != 4 || time.Since(start) != alertAge || len(tg.seen) != 0 {
 			t.Fatalf("blocked bot: %d attempts in %s, %v", calls, time.Since(start), err)
 		}
 		code = 401
 		tg.status(t.Context(), "status")
 		it.at = time.Now().UTC()
-		if err := drainAlert(t, tg, it); statusCode(err) != code || calls != 7 || len(tg.seen) != 0 {
+		if err := drainAlert(t, tg, it); statusCode(err) != code || calls != 6 || len(tg.seen) != 0 {
 			t.Fatalf("permanent failure: %d attempts, %v", calls, err)
 		}
 	})

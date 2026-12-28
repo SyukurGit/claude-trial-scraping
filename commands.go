@@ -258,7 +258,7 @@ func (t *telegram) routesText(feeds []source) string {
 	if t.alarms != nil {
 		fmt.Fprintf(&b, "\n\n🔔 Alarm HP aktif, bunyi paling lama %s", span(alarmLength))
 	}
-	fmt.Fprintf(&b, "\n\n<i>Umur pos maksimal %s. Reddit %s, Facebook %s, note %s.</i>", span(alertAge), span(redditAlertAge), span(facebookAlertAge), span(noteAlertAge))
+	fmt.Fprintf(&b, "\n\n<i>Umur pos maksimal %s. Threads %s, Facebook %s, note %s.</i>", span(alertAge), span(threadsAlertAge), span(facebookAlertAge), span(noteAlertAge))
 	return b.String()
 }
 
