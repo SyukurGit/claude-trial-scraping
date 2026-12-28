@@ -17,17 +17,22 @@ const (
 	maxSafeInteger = 1<<53 - 1
 
 	// Passes are claimed within minutes, so an older post is not worth an
-	// alert. Facebook and Reddit reach the radar later and get more time, and a
-	// note.com article has few readers but shows up as much as 15 minutes late.
-	alertAge     = 150 * time.Second
-	slowAlertAge = 5 * time.Minute
-	noteAlertAge = 30 * time.Minute
+	// alert. Reddit posts arrive either within about a minute or after two, and
+	// the late ones are skipped. Facebook groups are only scanned every few
+	// minutes, and a note.com article has few readers but shows up as much as 15
+	// minutes late.
+	alertAge         = 150 * time.Second
+	redditAlertAge   = 80 * time.Second
+	facebookAlertAge = 5 * time.Minute
+	noteAlertAge     = 30 * time.Minute
 )
 
 func maxAge(platform string) time.Duration {
 	switch platform {
-	case "Facebook", "Reddit":
-		return slowAlertAge
+	case "Reddit":
+		return redditAlertAge
+	case "Facebook":
+		return facebookAlertAge
 	case "note.com":
 		return noteAlertAge
 	}

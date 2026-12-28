@@ -50,7 +50,7 @@ var fbScanner string
 // facebookSource scans with Chrome on this server when socket is set, or else
 // on a paid box. Never both: one account in two places invites a checkpoint.
 func facebookSource(socket, key, groups string) (source, error) {
-	targets := []string{strconv.Itoa(int(slowAlertAge / time.Second))}
+	targets := []string{strconv.Itoa(int(facebookAlertAge / time.Second))}
 	for raw := range strings.SplitSeq(groups, ",") {
 		id := strings.TrimSpace(raw)
 		if socket == "" && key == "" || !socialDigits.MatchString(id) {
@@ -61,7 +61,7 @@ func facebookSource(socket, key, groups string) (source, error) {
 		}
 	}
 	// The gap runs from the end of one scan to the start of the next. Scanning
-	// takes up to a minute, and no post may outlive slowAlertAge between scans.
+	// takes up to a minute, and no post may outlive facebookAlertAge between scans.
 	scan, gap := localScan(socket), 3*time.Minute+45*time.Second
 	if socket == "" {
 		scan, gap = boxScan(key), 15*time.Minute

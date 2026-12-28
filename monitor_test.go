@@ -137,8 +137,8 @@ func TestMonitorDropsPostsTooOldToAlert(t *testing.T) {
 	}{
 		{weirName, "X", x, alertAge - time.Second, 1},
 		{weirName, "X", x, alertAge, 0},
-		{facebookName, "Facebook", group, slowAlertAge - time.Second, 1},
-		{facebookName, "Facebook", group, slowAlertAge, 0},
+		{facebookName, "Facebook", group, facebookAlertAge - time.Second, 1},
+		{facebookName, "Facebook", group, facebookAlertAge, 0},
 		{"Facebook" + alertSuffix, "Facebook", group, 0, 0}, // Google's time is not the post's.
 	} {
 		synctest.Test(t, func(t *testing.T) {

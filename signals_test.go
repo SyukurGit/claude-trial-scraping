@@ -248,8 +248,8 @@ func TestSignalAgeBoundaries(t *testing.T) {
 		{"Threads", p.url, -30 * time.Second, "0 dtk"},
 		{"Threads", p.url, 119999 * time.Millisecond, "2 mnt"},
 		{"Threads", p.url, alertAge - time.Millisecond, "2 mnt 30 dtk"},
-		{"Facebook", "https://www.facebook.com/groups/1/posts/2/", slowAlertAge - time.Millisecond, "5 mnt"},
-		{"Reddit", "https://www.reddit.com/r/claude/comments/abc/", slowAlertAge - time.Millisecond, "5 mnt"},
+		{"Facebook", "https://www.facebook.com/groups/1/posts/2/", facebookAlertAge - time.Millisecond, "5 mnt"},
+		{"Reddit", "https://www.reddit.com/r/claude/comments/abc/", redditAlertAge - time.Millisecond, "1 mnt 20 dtk"},
 		{"note.com", "https://note.com/user/n/n1a", noteAlertAge - time.Millisecond, "30 mnt"},
 	} {
 		p.source, p.url = tc.source, tc.url
