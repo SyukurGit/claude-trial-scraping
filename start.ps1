@@ -20,8 +20,10 @@ try {
         New-Item -Path $dir -ItemType Directory -Force | Out-Null
         & go build -trimpath -ldflags '-s -w' -o (Join-Path $dir 'claude-radar') .
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        $installer = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'install-vps.sh'))
-        [IO.File]::WriteAllText((Join-Path $dir 'install-vps.sh'), $installer.Replace("`r`n", "`n"))
+        foreach ($script in 'install-vps.sh', 'install-facebook.sh') {
+            $installer = [IO.File]::ReadAllText((Join-Path $PSScriptRoot $script))
+            [IO.File]::WriteAllText((Join-Path $dir $script), $installer.Replace("`r`n", "`n"))
+        }
         Write-Host "Salin folder $dir ke VPS, lalu jalankan sudo bash install-vps.sh [nama-instance] di dalam folder."
         exit 0
     }

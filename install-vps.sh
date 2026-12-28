@@ -64,9 +64,11 @@ RADAR_STATUS_ADDR=
 # RADAR_WEIR_KEY=
 # Opsional: secret webhook Redlisten untuk Reddit. Butuh RADAR_STATUS_ADDR dan tunnel HTTPS ke /redlisten.
 # RADAR_REDLISTEN_SECRET=
-# Opsional: grup Facebook lewat Chrome di box Simular yang sudah login. ID grup dipisah koma.
+# Opsional: grup Facebook lewat Chrome yang sudah login. ID grup dipisah koma.
+# Di VPS ini (jalankan install-facebook.sh dulu) atau di box Simular; isi salah satu.
+# RADAR_FB_GROUPS=
+# RADAR_FB_SOCKET=
 # RADAR_BOX_KEY=
-# RADAR_FB_BOX_GROUPS=
 EOF
 fi
 

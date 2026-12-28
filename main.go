@@ -35,12 +35,12 @@ func sources(check bool) ([]source, error) {
 	if key := env("RADAR_WEIR_KEY"); key != "" {
 		feeds = append(feeds, weirSource(key))
 	}
-	if key, groups := env("RADAR_BOX_KEY"), env("RADAR_FB_BOX_GROUPS"); key != "" || groups != "" {
-		box, err := boxFacebookSource(key, groups)
+	if socket, key, groups := env("RADAR_FB_SOCKET"), env("RADAR_BOX_KEY"), env("RADAR_FB_GROUPS"); socket != "" || key != "" || groups != "" {
+		facebook, err := facebookSource(socket, key, groups)
 		if err != nil {
 			return nil, err
 		}
-		feeds = append(feeds, box)
+		feeds = append(feeds, facebook)
 	}
 	// Matches are pushed, so a one-off check has nothing to poll.
 	if secret := env("RADAR_REDLISTEN_SECRET"); secret != "" && !check {
@@ -101,6 +101,7 @@ func checkFeeds(ctx context.Context, feeds []source) error {
 func run() int {
 	check := flag.Bool("check", false, "cek semua sumber dan token tanpa mengirim pesan")
 	pair := flag.Bool("pair", false, "pasangkan chat Telegram pribadi lalu keluar")
+	fbscan := flag.Bool("fbscan", false, "pindai grup Facebook untuk satu koneksi soket systemd (lihat install-facebook.sh)")
 	flag.Parse()
 	if flag.NArg() != 0 || *check && *pair {
 		flag.Usage()
@@ -108,6 +109,13 @@ func run() int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *fbscan {
+		if err := scanFacebook(ctx, os.Stdin, os.Stdout); err != nil {
+			log.Print(err)
+			return 1
+		}
+		return 0
+	}
 	feeds, err := sources(*check)
 	if err == nil {
 		err = validStatusAddr(env("RADAR_STATUS_ADDR"))

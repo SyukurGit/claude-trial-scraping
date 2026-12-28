@@ -129,7 +129,7 @@ func TestMediaPanelSeparatesSearchFromPausedStream(t *testing.T) {
 		t.Fatalf("access failure missing: %s", detail)
 	}
 	t.Setenv("RADAR_BOX_KEY", "private-value")
-	if detail := tg.mediaText(feeds, "Facebook"); !strings.Contains(detail, "RADAR_FB_BOX_GROUPS") || strings.Contains(detail, "private-value") {
+	if detail := tg.mediaText(feeds, "Facebook"); !strings.Contains(detail, "RADAR_FB_GROUPS") || strings.Contains(detail, "private-value") {
 		t.Fatalf("inactive platform must show required settings, never secrets: %s", detail)
 	}
 }

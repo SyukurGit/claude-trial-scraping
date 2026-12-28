@@ -26,7 +26,7 @@ const quietAfter = 24 * time.Hour
 var publicSources = map[string]bool{
 	"Bluesky (live Zstd)": true, "Bluesky (domain)": true, "Bluesky (teks)": true,
 	"Mastodon": true, weirName: true, yahooName: true, redlistenName: true,
-	"Threads (web)": true, boxFacebookName: true,
+	"Threads (web)": true, facebookName: true,
 }
 
 func publicSource(name string) bool {

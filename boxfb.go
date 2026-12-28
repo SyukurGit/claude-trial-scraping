@@ -2,10 +2,7 @@ package main
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
-	_ "embed"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,53 +10,20 @@ import (
 	"log"
 	"net/http"
 	"regexp"
-	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
 
-// A box by Simular is a Linux desktop whose Chrome stays signed in to
-// Facebook. Each poll wakes it over MCP, runs the scanner in its shell and
-// hibernates it again: the box bills every second it is awake.
-//
-//go:embed boxfb.mjs
-var boxScanner string
-
-const (
-	boxFacebookName = "Facebook (box)"
-	boxEndpoint     = "https://mcp.box.simular.ai/mcp"
-)
+const boxEndpoint = "https://mcp.box.simular.ai/mcp"
 
 var boxExit = regexp.MustCompile(`\[exit status (\d+)\]`)
 
-func boxFacebookSource(key, groups string) (source, error) {
-	var ids []string
-	for raw := range strings.SplitSeq(groups, ",") {
-		id := strings.TrimSpace(raw)
-		if key == "" || !socialDigits.MatchString(id) {
-			return source{}, errors.New("Facebook box membutuhkan RADAR_BOX_KEY dan RADAR_FB_BOX_GROUPS berisi ID grup numerik dipisah koma")
-		}
-		if !slices.Contains(ids, id) {
-			ids = append(ids, id)
-		}
-	}
-	minutes := 15
-	if raw := env("RADAR_FB_BOX_MINUTES"); raw != "" {
-		n, err := strconv.Atoi(raw)
-		// Each scan reads only the last slowAlertAge: longer gaps cost less but skip posts.
-		if err != nil || n < 5 || n > 25 {
-			return source{}, errors.New("RADAR_FB_BOX_MINUTES harus bilangan bulat 5-25")
-		}
-		minutes = n
-	}
-	return source{name: boxFacebookName, interval: time.Duration(minutes) * time.Minute, keyed: true, run: boxFacebook(key, ids)}, nil
-}
-
+// A box by Simular is a Linux desktop whose Chrome stays signed in to
+// Facebook. Each poll wakes it over MCP, runs the scanner in its shell and
+// hibernates it again: the box bills every second it is awake.
 func boxFacebook(key string, groups []string) func(context.Context, func(post)) error {
 	// The scanner travels with every poll, so the box keeps no radar state.
-	command := "cat > /tmp/claude-radar-fb.mjs <<'CLAUDE_RADAR_EOF'\n" + boxScanner + "\nCLAUDE_RADAR_EOF\nnode /tmp/claude-radar-fb.mjs " +
-		strconv.Itoa(int(slowAlertAge/time.Second)) + " " + strings.Join(groups, " ")
+	command := "cat > /tmp/claude-radar-fb.mjs <<'CLAUDE_RADAR_EOF'\n" + fbScanner + "\nCLAUDE_RADAR_EOF\nnode /tmp/claude-radar-fb.mjs " + scanArgs(groups)
 	return func(ctx context.Context, emit func(post)) error {
 		c := &boxClient{key: key}
 		defer c.close()
@@ -80,7 +44,7 @@ func boxFacebook(key string, groups []string) func(context.Context, func(post)) 
 				ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 				defer cancel()
 				if err := c.tool(ctx, "box_hibernate", nil, 30*time.Second, nil); err != nil {
-					log.Printf("%s: hibernate gagal: %v", boxFacebookName, err)
+					log.Printf("%s: hibernate gagal: %v", facebookName, err)
 				}
 			}()
 			if err := c.tool(ctx, "box_ensure", map[string]any{"wait": true}, 90*time.Second, &box); err != nil {
@@ -94,65 +58,8 @@ func boxFacebook(key string, groups []string) func(context.Context, func(post)) 
 		if err := c.tool(ctx, "shell", map[string]any{"command": command, "timeout_s": 110}, 120*time.Second, &out); err != nil {
 			return err
 		}
-		return emitBoxScan(out, emit)
+		return emitScan(out, emit)
 	}
-}
-
-// The scanner prints gzip+base64 JSON on one line and keeps it short: the
-// shell drops the middle of any output over about 30 KB.
-func emitBoxScan(out string, emit func(post)) error {
-	start := strings.Index(out, "H4sI")
-	if start < 0 {
-		return errors.New("output pemindai box tidak sesuai")
-	}
-	data, err := base64.StdEncoding.DecodeString(strings.Fields(out[start:])[0])
-	if err != nil {
-		return errors.New("output pemindai box tidak sesuai")
-	}
-	zr, err := gzip.NewReader(bytes.NewReader(data))
-	if err != nil {
-		return errors.New("output pemindai box tidak sesuai")
-	}
-	var scan struct {
-		Wall   string `json:"wall"`
-		Groups []struct {
-			Failed bool `json:"failed"`
-			Posts  []struct {
-				URL   string   `json:"url"`
-				At    int64    `json:"at"`
-				Text  string   `json:"text"`
-				Links []string `json:"links"`
-			} `json:"posts"`
-		} `json:"groups"`
-	}
-	if json.NewDecoder(io.LimitReader(zr, 4<<20)).Decode(&scan) != nil {
-		return errors.New("output pemindai box tidak sesuai")
-	}
-	if scan.Wall != "" {
-		// Polling through a login or checkpoint page only worsens the account.
-		reason := "facebook_" + scan.Wall
-		if !failureCode.MatchString(reason) {
-			reason = "facebook_wall"
-		}
-		return &httpFailure{status: http.StatusUnauthorized, reason: reason}
-	}
-	failed := 0
-	for _, g := range scan.Groups {
-		if g.Failed {
-			failed++
-			continue
-		}
-		for _, p := range g.Posts {
-			emit(post{source: "Facebook", url: p.URL, text: p.Text, at: time.Unix(p.At, 0), links: p.Links})
-		}
-	}
-	if failed == len(scan.Groups) {
-		return errors.New("semua grup Facebook gagal dibaca")
-	}
-	if failed > 0 {
-		log.Printf("%s: %d dari %d grup gagal dibaca", boxFacebookName, failed, len(scan.Groups))
-	}
-	return nil
 }
 
 // boxClient speaks MCP over Streamable HTTP. A reply may come as plain JSON

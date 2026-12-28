@@ -1,13 +1,16 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -26,6 +29,47 @@ func boxOutput(t *testing.T, scan string) string {
 		t.Fatal("gzip failed")
 	}
 	return base64.StdEncoding.EncodeToString(buf.Bytes()) + "\n[exit status 0]"
+}
+
+func TestLocalFacebookPoll(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "s")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	replies := []string{
+		boxOutput(t, fmt.Sprintf(`{"wall":"","groups":[{"group":"2","posts":[{"url":"https://www.facebook.com/groups/2/posts/3/","at":%d,"text":"Claude guest pass","links":["https://claude.ai/referral/AbCdEf1234"]}]}]}`, time.Now().Unix())),
+		boxOutput(t, `{"wall":"checkpoint","groups":[]}`),
+		"", // Chrome died, for example at its memory limit.
+	}
+	go func() {
+		for _, reply := range replies {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			if line, err := bufio.NewReader(conn).ReadString('\n'); err != nil || line != "300 1 2\n" {
+				t.Errorf("request %q, %v", line, err)
+			}
+			io.WriteString(conn, reply)
+			conn.Close()
+		}
+	}()
+	feed, err := facebookSource(socket, "", "1, 2,1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []post
+	if err := feed.run(t.Context(), func(p post) { got = append(got, p) }); err != nil || len(got) != 1 || candidate(got[0], time.Now()) == nil {
+		t.Fatalf("got %v and %+v", err, got)
+	}
+	if err := feed.run(t.Context(), nil); statusCode(err) != http.StatusUnauthorized || failureReason(err) != "facebook_checkpoint" || !feed.keyed {
+		t.Fatalf("a checkpoint must stop the route: %v", err)
+	}
+	if err := feed.run(t.Context(), nil); err == nil || statusCode(err) != 0 {
+		t.Fatalf("a crashed scan must be retried: %v", err)
+	}
 }
 
 func TestBoxFacebookPoll(t *testing.T) {
