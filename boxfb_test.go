@@ -106,7 +106,7 @@ func TestPassThreads(t *testing.T) {
 	}
 	add("8", 0, "Chia sẻ mã nguồn dự án Claude Code")
 	add("9", threadAge-time.Minute, "Anyone got a guest pass?")
-	if got, want := threads.open(now), []string{"1/4", "1/3", "1/2"}; !slices.Equal(got, want) {
+	if got, want := threads.open(now), []string{"1/4"}; !slices.Equal(got, want) {
 		t.Fatalf("open %v, want the newest %v", got, want)
 	}
 	threads.open(now.Add(threadAge - 9*time.Minute))

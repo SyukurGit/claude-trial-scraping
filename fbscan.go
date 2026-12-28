@@ -28,7 +28,7 @@ import (
 const (
 	facebookName = "Facebook (grup)"
 	threadAge    = 2 * time.Hour // How long a post about passes keeps its comments watched.
-	maxThreads   = 3             // Posts reopened per scan: each is one more page for the account.
+	maxThreads   = 1             // Posts reopened per scan: each is one more page for the account.
 )
 
 var (
