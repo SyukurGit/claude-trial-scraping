@@ -116,7 +116,7 @@ func TestVoteTicksItsButton(t *testing.T) {
 	}
 }
 
-func TestRoutesPageSortsBySoundAndExplainsTrouble(t *testing.T) {
+func TestRoutesPageExplainsTrouble(t *testing.T) {
 	feeds := []source{
 		{name: yahooName, interval: 5 * time.Second},
 		{name: noteName, interval: 5 * time.Minute},
@@ -133,8 +133,8 @@ func TestRoutesPageSortsBySoundAndExplainsTrouble(t *testing.T) {
 	at := 0
 	for _, want := range []string{
 		"4/5 aktif",
-		"Berbunyi", "🟢 note · RSS  tiap 5 mnt", "🔴 Facebook · Chrome  HTTP 401 facebook_login, perlu restart",
-		"Tanpa suara", "🟢 X · Yahoo JP  tiap 5 dtk", "🟢 Bluesky · Jetstream  real-time · kuota 30%",
+		"🟢 X · Yahoo JP  tiap 5 dtk", "🟢 note · RSS  tiap 5 mnt", "🟢 Bluesky · Jetstream  real-time · kuota 30%",
+		"🔴 Facebook · Chrome  HTTP 401 facebook_login, perlu restart",
 		"Pencari grup baru", "🟢 Facebook · Google Alerts  tiap 1 mnt",
 	} {
 		i := strings.Index(page[at:], want)

@@ -227,17 +227,9 @@ func (t *telegram) menuText() string {
 func (t *telegram) routesText(feeds []source) string {
 	v := t.board.view()
 	var active int
-	var groups [3]string // With a sound, without one, and routes that never alert.
+	var alerting, indexed string // Google Alerts only finds groups and never alerts.
 	for i, f := range feeds {
 		s := v.sources[i]
-		platform, _, _ := strings.Cut(f.name, " ")
-		group := 0
-		switch {
-		case strings.HasSuffix(f.name, alertSuffix):
-			group = 2
-		case contested(platform):
-			group = 1
-		}
 		detail := trouble(s)
 		if s.State == "ok" {
 			active++
@@ -250,15 +242,21 @@ func (t *telegram) routesText(feeds []source) string {
 				detail += fmt.Sprintf(" · kuota %d%%", 100*used/max(limit, 1))
 			}
 		}
-		groups[group] += fmt.Sprintf("\n%s <b>%s</b>  %s", stateIcon(s.State), html.EscapeString(routeLabel(f.name)), detail)
+		line := fmt.Sprintf("\n%s <b>%s</b>  %s", stateIcon(s.State), html.EscapeString(routeLabel(f.name)), detail)
+		if strings.HasSuffix(f.name, alertSuffix) {
+			indexed += line
+		} else {
+			alerting += line
+		}
 	}
 	var b strings.Builder
 	b.WriteString(heading("📡", "Jalur"))
-	fmt.Fprintf(&b, "\n%d/%d aktif", active, len(feeds))
-	for i, title := range [...]string{"🔔 Berbunyi", "🔕 Tanpa suara", "🧭 Pencari grup baru"} {
-		if groups[i] != "" {
-			b.WriteString("\n\n" + title + groups[i])
-		}
+	fmt.Fprintf(&b, "\n%d/%d aktif\n%s", active, len(feeds), alerting)
+	if indexed != "" {
+		b.WriteString("\n\n🧭 Pencari grup baru" + indexed)
+	}
+	if t.alarms != nil {
+		fmt.Fprintf(&b, "\n\n🔔 Alarm HP aktif, bunyi paling lama %s", span(alarmLength))
 	}
 	fmt.Fprintf(&b, "\n\n<i>Umur pos maksimal %s. Facebook dan Reddit %s, note %s.</i>", span(alertAge), span(slowAlertAge), span(noteAlertAge))
 	return b.String()
