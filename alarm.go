@@ -63,37 +63,55 @@ func newAlarm(topic string, it item, now time.Time) alarmMessage {
 	return m
 }
 
-// ringAlarms rings for each pass, then clears the latest one after alarmLength,
-// so a sleeping owner does not wake up to a phone that never stopped.
+// ringAlarms rings for each pass and stops alarmLength after the last one, so a
+// sleeping owner does not wake up to a phone that never stopped. Clearing is the
+// only way to stop the sound, but it also removes the notification, and a phone
+// that was offline then never shows the pass at all. So each cleared pass is
+// sent once more without a sound.
 func ringAlarms(ctx context.Context, endpoint string, passes <-chan item) {
 	parts := alarmURL.FindStringSubmatch(endpoint)
 	if parts == nil {
 		return
 	}
 	server, topic := parts[1], parts[2]
-	var ringing string
+	send := func(m alarmMessage) (string, error) {
+		var sent struct{ ID string }
+		err := postJSON(ctx, server+"/", nil, m, &sent)
+		if err != nil && wait(ctx, 2*time.Second) {
+			err = postJSON(ctx, server+"/", nil, m, &sent)
+		}
+		return sent.ID, err
+	}
+	type alarm struct {
+		id   string
+		pass item
+	}
+	var ringing []alarm
 	var stop <-chan time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case it := <-passes:
-			var sent struct{ ID string }
-			err := postJSON(ctx, server+"/", nil, newAlarm(topic, it, time.Now()), &sent)
-			if err != nil && wait(ctx, 2*time.Second) {
-				err = postJSON(ctx, server+"/", nil, newAlarm(topic, it, time.Now()), &sent)
-			}
+			id, err := send(newAlarm(topic, it, time.Now()))
 			if err != nil {
 				log.Printf("Alarm HP: %v", err)
 				continue
 			}
-			ringing, stop = sent.ID, time.After(alarmLength)
+			ringing, stop = append(ringing, alarm{id, it}), time.After(alarmLength)
 		case <-stop:
-			stop = nil
-			var cleared struct{}
-			if err := request(ctx, http.MethodPut, strings.Join([]string{server, topic, ringing, "clear"}, "/"), nil, nil, &cleared); err != nil {
-				log.Printf("Alarm HP: gagal dihentikan: %v", err)
+			for _, a := range ringing {
+				var cleared struct{}
+				if err := request(ctx, http.MethodPut, strings.Join([]string{server, topic, a.id, "clear"}, "/"), nil, nil, &cleared); err != nil {
+					log.Printf("Alarm HP: gagal dihentikan: %v", err)
+				}
+				quiet := newAlarm(topic, a.pass, time.Now())
+				quiet.Priority, quiet.Message = 2, "Alarm sudah berhenti · "+quiet.Message
+				if _, err := send(quiet); err != nil {
+					log.Printf("Alarm HP: %v", err)
+				}
 			}
+			ringing, stop = nil, nil
 		}
 	}
 }
